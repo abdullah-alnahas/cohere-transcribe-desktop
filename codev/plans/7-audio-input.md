@@ -2,8 +2,8 @@
 
 ```json
 [
-  {"phase": 1, "name": "audio-filters-and-copy", "status": "pending"},
-  {"phase": 2, "name": "verify-review", "status": "pending"}
+  {"phase": 1, "name": "audio-filters-and-copy", "status": "completed"},
+  {"phase": 2, "name": "verify-review", "status": "completed"}
 ]
 ```
 

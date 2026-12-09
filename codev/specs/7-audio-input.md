@@ -33,8 +33,8 @@
 
 ## Acceptance criteria
 
-- [ ] AC1: `AUDIO_EXTENSIONS` const + two dialog filters; typed path still accepts any supported extension.
-- [ ] AC2: Hover/hint copy no longer implies video-only; hero copy unchanged (already says video or audio).
-- [ ] AC3: Unit test asserts audio extensions are part of the accepted media set; 66 tests + clippy + fmt green.
-- [ ] AC4: README documents supported video/audio formats.
-- [ ] AC5: SPIR review written, ACs ticked.
+- [x] AC1: `AUDIO_EXTENSIONS` const + two dialog filters; typed path still accepts any supported extension.
+- [x] AC2: Hover/hint copy no longer implies video-only; hero copy unchanged (already says video or audio).
+- [x] AC3: Unit test asserts audio extensions are part of the accepted media set; 66 tests + clippy + fmt green.
+- [x] AC4: README documents supported video/audio formats.
+- [x] AC5: SPIR review written, ACs ticked.

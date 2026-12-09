@@ -1,9 +1,13 @@
 # cohere-transcribe-desktop
 
-Pick a video from your hard disk → get a local transcript. An extremely
+Pick a video **or audio file** from your hard disk → get a local transcript. An extremely
 simple Rust desktop app (egui) that transcribes with
 [CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)
 — entirely on your machine, no cloud, no Python.
+
+**Supported inputs** (Spec 7): video — mp4, mkv, webm, mov, avi, m4v; audio —
+mp3, wav, flac, ogg, m4a, aac, opus. Audio-only files need no video stream: ffmpeg
+normalises everything to 16 kHz mono WAV before transcription.
 
 **Scope** (Specs 1–2): choose a media file → ffmpeg extracts 16 kHz mono
 audio → the pinned prebuilt `transcribe` binary from

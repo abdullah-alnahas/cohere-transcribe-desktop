@@ -27,6 +27,10 @@ const MEDIA_EXTENSIONS: [&str; 13] = [
     "mp4", "mkv", "webm", "mov", "avi", "m4v", "mp3", "wav", "flac", "ogg", "m4a", "aac", "opus",
 ];
 
+/// Audio-only inputs (Spec 7): ffmpeg normalises them to 16 kHz mono WAV,
+/// so no video stream is needed. Kept separate for the file-dialog filter.
+const AUDIO_EXTENSIONS: [&str; 7] = ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus"];
+
 // ---------------------------------------------------------------------------
 // Spec 3 design system: warm friendly light (see PRODUCT.md / DESIGN.md).
 // One restrained accent (amber), cream ground, white cards, generous radii
@@ -479,7 +483,8 @@ impl App {
     /// field — the single source of truth (see `effective_source`).
     fn browse_for_file(&mut self) {
         let picked = rfd::FileDialog::new()
-            .add_filter("Media files", &MEDIA_EXTENSIONS)
+            .add_filter("Audio and video", &MEDIA_EXTENSIONS)
+            .add_filter("Audio files only", &AUDIO_EXTENSIONS)
             .pick_file();
         match picked {
             Some(p) => {
@@ -733,7 +738,7 @@ impl eframe::App for App {
                                 !busy,
                                 egui::TextEdit::singleline(&mut self.path_text)
                                     .desired_width(f32::INFINITY)
-                                    .hint_text("/path/to/video.mp4"),
+                                    .hint_text("e.g. /path/to/recording.mp4"),
                             );
                         });
                         ui.add_space(10.0);
@@ -1117,6 +1122,23 @@ mod tests {
         std::fs::write(&dest, b"x").unwrap();
         assert_eq!(save_decision(&dest, false), SaveDecision::NeedsConfirm);
         assert_eq!(save_decision(&dest, true), SaveDecision::Write);
+    }
+
+    #[test]
+    fn audio_and_video_extensions_are_all_accepted() {
+        // Spec 7: audio-only files are first-class inputs, so every audio
+        // extension must stay inside the accepted media set.
+        for ext in AUDIO_EXTENSIONS {
+            assert!(
+                MEDIA_EXTENSIONS.contains(&ext),
+                "audio extension {ext} is missing from MEDIA_EXTENSIONS"
+            );
+        }
+        for ext in ["mp4", "mkv"] {
+            assert!(MEDIA_EXTENSIONS.contains(&ext), "video {ext} missing");
+        }
+        let unique: std::collections::HashSet<_> = MEDIA_EXTENSIONS.iter().collect();
+        assert_eq!(unique.len(), MEDIA_EXTENSIONS.len(), "duplicate extension");
     }
 
     #[test]

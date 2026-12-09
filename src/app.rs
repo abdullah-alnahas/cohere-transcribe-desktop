@@ -1153,10 +1153,57 @@ mod tests {
         assert!(repairable_by_download(&TranscribeError::BackendNotFound {
             path: PathBuf::from("/no/such/binary"),
         }));
+        assert!(repairable_by_download(&TranscribeError::ModelMissing {
+            dir: PathBuf::from("/cache/models/nano"),
+            missing: vec!["model.safetensors".into()],
+        }));
         assert!(repairable_by_download(&TranscribeError::BackendFailed {
             exit: Some(1),
             stderr_tail: String::new(),
         }));
+        // These are not fixed by re-downloading our artifacts.
+        assert!(!repairable_by_download(&TranscribeError::DownloadFailed {
+            url: "https://x".into(),
+            message: "nope".into(),
+        }));
+        assert!(!repairable_by_download(&TranscribeError::InvalidOutput(
+            "bad".into()
+        )));
+        assert!(!repairable_by_download(&TranscribeError::Io("io".into())));
+        assert!(!repairable_by_download(&TranscribeError::Cancelled));
+    }
+
+    #[test]
+    fn disabled_reason_is_specific() {
+        // Reason strings are user-facing; pin them so they don't regress to
+        // a misleading "download" hint for non-download problems.
+        let mut app = App::new();
+        // Ready + no file selected -> ask to choose a file.
+        app.ready = Some((ModelSize::Nano, Ok(())));
+        app.path_text.clear();
+        assert_eq!(app.disabled_reason(), "Choose a file in Step 1 first.");
+
+        // Not ready -> point at the problem above (not "download").
+        app.ready = Some((
+            ModelSize::Nano,
+            Err(TranscribeError::ToolBroken {
+                tool: "ffmpeg".into(),
+                reason: "x".into(),
+            }),
+        ));
+        assert!(app
+            .disabled_reason()
+            .contains("Fix the problem shown above"));
+        assert!(!app.disabled_reason().to_lowercase().contains("download"));
+
+        // Busy.
+        app.ready = Some((ModelSize::Nano, Ok(())));
+        app.path_text = "/tmp/a.mp3".into();
+        app.state = RunState::Running {
+            cancel: CancelToken::new(),
+            stage: None,
+        };
+        assert!(app.disabled_reason().contains("wait"));
     }
 
     #[test]

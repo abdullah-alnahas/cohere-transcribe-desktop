@@ -115,12 +115,15 @@ fn cli_success_records_args_and_returns_transcript() {
 fn cli_full_model_uses_full_dir() {
     let (_tmp, store, argv_file) = setup_stub("echo 'full text'");
     let cli = CliTranscriber::new(store.clone());
-    cli.transcribe(
-        &req(PathBuf::from("/tmp/a.wav"), ModelSize::Full),
-        &CancelToken::new(),
-        &mut |_| {},
-    )
-    .unwrap();
+    let out = cli
+        .transcribe(
+            &req(PathBuf::from("/tmp/a.wav"), ModelSize::Full),
+            &CancelToken::new(),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(out.text, "full text");
+    assert_eq!(out.model_used, ModelSize::Full);
     let argv = read_argv(&argv_file);
     assert!(
         argv.contains(
@@ -130,6 +133,16 @@ fn cli_full_model_uses_full_dir() {
                 .to_string()
         ),
         "argv: {argv:?}"
+    );
+    // Nano dir must NOT be passed when Full was requested.
+    assert!(
+        !argv.contains(
+            &store
+                .model_dir(ModelSize::Nano)
+                .to_string_lossy()
+                .to_string()
+        ),
+        "nano dir must not appear for Full request: {argv:?}"
     );
 }
 
@@ -301,9 +314,15 @@ fn ffmpeg_failure_maps_to_backend_failed_with_stderr() {
     match err {
         TranscribeError::BackendFailed { exit, stderr_tail } => {
             assert_eq!(exit, Some(3));
+            // Actionable prefix (so the user knows it's ffmpeg/the file) AND
+            // the raw ffmpeg diagnostic must both be present.
+            assert!(
+                stderr_tail.contains("ffmpeg could not read the media file"),
+                "missing actionable prefix: {stderr_tail:?}"
+            );
             assert!(
                 stderr_tail.contains("moov atom not found"),
-                "tail={stderr_tail:?}"
+                "missing ffmpeg stderr: {stderr_tail:?}"
             );
         }
         other => panic!("expected BackendFailed, got {other:?}"),
@@ -312,6 +331,70 @@ fn ffmpeg_failure_maps_to_backend_failed_with_stderr() {
         !dst.exists(),
         "failed ffmpeg must not leave a fake wav behind"
     );
+}
+
+#[test]
+fn ffmpeg_zero_exit_but_no_output_is_invalid() {
+    // ffmpeg can exit 0 without producing the requested wav (e.g. no audio
+    // stream / bad filter). We must not report success or leave a ghost file.
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = tmp.path().join("fake-ffmpeg");
+    write_executable(&stub, "#!/bin/sh\nexit 0\n");
+    let prep = FfmpegMediaPreparer::new(stub);
+    let dst = tmp.path().join("audio.wav");
+    let err = prep
+        .prepare(
+            Path::new("silent.mp4"),
+            &dst,
+            &CancelToken::new(),
+            &mut |_| {},
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, TranscribeError::InvalidOutput(ref m) if m.contains("produced no audio")),
+        "got {err:?}"
+    );
+    assert!(!dst.exists());
+}
+
+#[test]
+fn ffmpeg_empty_output_is_invalid() {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = tmp.path().join("fake-ffmpeg");
+    // Creates an empty file then exits 0.
+    write_executable(
+        &stub,
+        "#!/bin/sh\nfor last; do :; done\n: > \"$last\"\nexit 0\n",
+    );
+    let prep = FfmpegMediaPreparer::new(stub);
+    let dst = tmp.path().join("audio.wav");
+    let err = prep
+        .prepare(
+            Path::new("silent.mp4"),
+            &dst,
+            &CancelToken::new(),
+            &mut |_| {},
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, TranscribeError::InvalidOutput(_)),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn ffmpeg_prepare_honours_precancel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = tmp.path().join("fake-ffmpeg");
+    write_executable(&stub, "#!/bin/sh\nsleep 30\n");
+    let prep = FfmpegMediaPreparer::new(stub);
+    let dst = tmp.path().join("audio.wav");
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let err = prep
+        .prepare(Path::new("in.mp4"), &dst, &cancel, &mut |_| {})
+        .unwrap_err();
+    assert!(matches!(err, TranscribeError::Cancelled), "got {err:?}");
 }
 
 #[test]

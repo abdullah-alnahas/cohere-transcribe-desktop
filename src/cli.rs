@@ -215,6 +215,34 @@ mod tests {
     }
 
     #[test]
+    fn word_timestamp_parser_ignores_malformed_lines() {
+        // Bad lines (end < start, non-numeric, missing word) are not word
+        // records; they must not panic or fabricate words.
+        let stdout = [
+            "Hello world.",
+            "0.00 0.50 Hello",
+            "1.00 0.50 backwards", // end < start -> ignored
+            "nan 1.00 nope",       // non-finite -> ignored
+            "0.50 1.00",           // missing word text -> ignored
+            "0.50 1.00 world",
+        ]
+        .join("\n");
+        let tr = parse_cli_output(&stdout, ModelSize::Nano, true).unwrap();
+        assert_eq!(tr.text, "Hello world.");
+        let words = tr.words.as_ref().unwrap();
+        assert_eq!(words.len(), 2);
+        assert_eq!(words[0].text, "Hello");
+        assert_eq!(words[1].text, "world");
+    }
+
+    #[test]
+    fn word_timestamp_mode_with_no_word_lines_yields_empty_words() {
+        let tr = parse_cli_output("just text\n", ModelSize::Nano, true).unwrap();
+        assert_eq!(tr.text, "just text");
+        assert!(tr.words.as_ref().unwrap().is_empty());
+    }
+
+    #[test]
     fn capabilities_advertise_word_timestamps_honestly() {
         let cli = CliTranscriber::default();
         assert!(cli.capabilities().word_timestamps);

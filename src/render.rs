@@ -203,6 +203,31 @@ mod tests {
     }
 
     #[test]
+    fn srt_splits_long_runs_at_seven_words() {
+        let mut t = tr("one two three four five six seven eight");
+        t.words = Some(vec![
+            word("one", 0, 100),
+            word("two", 100, 200),
+            word("three", 200, 300),
+            word("four", 300, 400),
+            word("five", 400, 500),
+            word("six", 500, 600),
+            word("seven", 600, 700),
+            word("eight", 700, 800),
+        ]);
+        let srt = render_srt(&t);
+        // First cue holds 7 words, second holds the remainder.
+        assert!(
+            srt.contains("1\n00:00:00,000 --> 00:00:00,700\none two three four five six seven"),
+            "{srt}"
+        );
+        assert!(
+            srt.contains("2\n00:00:00,700 --> 00:00:00,800\neight"),
+            "{srt}"
+        );
+    }
+
+    #[test]
     fn vtt_has_header_and_dot_separator() {
         let mut t = tr("hi there");
         t.words = Some(vec![word("hi", 0, 500), word("there", 600, 1040)]);

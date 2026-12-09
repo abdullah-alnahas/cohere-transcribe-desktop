@@ -720,4 +720,47 @@ mod tests {
             "zip-slip escaped the target dir"
         );
     }
+
+    #[test]
+    fn rename_replace_overwrites_existing_destination() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("a.tmp");
+        let dest = tmp.path().join("final.bin");
+        std::fs::write(&dest, b"old").unwrap();
+        std::fs::write(&src, b"new").unwrap();
+        rename_replace(&src, &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+        assert!(!src.exists());
+    }
+
+    #[test]
+    fn file_matches_spec_requires_size_and_optional_hash() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("f.bin");
+        std::fs::write(&p, b"abc").unwrap();
+        let good = ModelFileSpec {
+            name: "f.bin",
+            size: 3,
+            sha256: Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+        };
+        assert!(file_matches_spec(&p, &good));
+        let wrong_size = ModelFileSpec {
+            name: "f.bin",
+            size: 2,
+            sha256: None,
+        };
+        assert!(!file_matches_spec(&p, &wrong_size));
+        let wrong_hash = ModelFileSpec {
+            name: "f.bin",
+            size: 3,
+            sha256: Some("0".repeat(64).leak()),
+        };
+        assert!(!file_matches_spec(&p, &wrong_hash));
+        let no_hash = ModelFileSpec {
+            name: "f.bin",
+            size: 3,
+            sha256: None,
+        };
+        assert!(file_matches_spec(&p, &no_hash));
+    }
 }

@@ -292,10 +292,11 @@ mod tests {
                 _src: &std::path::Path,
                 dst: &std::path::Path,
                 _cancel: &CancelToken,
-                _emit: crate::domain::ProgressSink<'_>,
+                emit: crate::domain::ProgressSink<'_>,
             ) -> Result<(), TranscribeError> {
                 self.seen.lock().unwrap().push(dst.to_path_buf());
                 std::fs::write(dst, b"wav").map_err(TranscribeError::from)?;
+                emit(crate::domain::JobEvent::Stage(Stage::ExtractingAudio));
                 Ok(())
             }
         }
@@ -311,6 +312,29 @@ mod tests {
         run_job(&preparer, &mock, &spec, JobId(7), &CancelToken::new(), &tx);
 
         let events = drain_all(&rx);
+        // Every forwarded event must carry the job id (tagging regression).
+        for ev in &events {
+            match ev {
+                WorkerEvent::Stage { job_id, .. }
+                | WorkerEvent::Log { job_id, .. }
+                | WorkerEvent::Completed { job_id, .. } => assert_eq!(*job_id, JobId(7)),
+                _ => {}
+            }
+        }
+        assert!(events.iter().any(|e| matches!(
+            e,
+            WorkerEvent::Stage {
+                stage: Stage::ExtractingAudio,
+                ..
+            }
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            WorkerEvent::Stage {
+                stage: Stage::Transcribing,
+                ..
+            }
+        )));
         assert!(matches!(
             events.last().unwrap(),
             WorkerEvent::Completed { job_id: JobId(7), result: Ok(t) } if t.text == "hello runner"
@@ -321,7 +345,25 @@ mod tests {
 
     #[test]
     fn run_job_cancelled_reports_cancelled() {
-        let preparer = FakeMediaPreparer;
+        // Preparer records the temp wav path so we can assert cleanup on cancel.
+        struct RecordingPreparer {
+            seen: Arc<Mutex<Vec<PathBuf>>>,
+        }
+        impl MediaPreparer for RecordingPreparer {
+            fn prepare(
+                &self,
+                _src: &std::path::Path,
+                dst: &std::path::Path,
+                _cancel: &CancelToken,
+                _emit: crate::domain::ProgressSink<'_>,
+            ) -> Result<(), TranscribeError> {
+                self.seen.lock().unwrap().push(dst.to_path_buf());
+                std::fs::write(dst, b"wav").map_err(TranscribeError::from)?;
+                Ok(())
+            }
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let preparer = RecordingPreparer { seen: seen.clone() };
         let mock = MockTranscriber {
             text: "never".into(),
             delay: std::time::Duration::from_secs(5),
@@ -335,10 +377,16 @@ mod tests {
         assert!(matches!(
             events.last().unwrap(),
             WorkerEvent::Completed {
+                job_id: JobId(1),
                 result: Err(TranscribeError::Cancelled),
-                ..
             }
         ));
+        // The per-job temp dir (and its wav) must be gone even on cancel.
+        let wav = seen.lock().unwrap()[0].clone();
+        assert!(
+            !wav.exists(),
+            "temp wav must be cleaned up on cancel: {wav:?}"
+        );
     }
 
     #[test]

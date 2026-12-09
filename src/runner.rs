@@ -95,6 +95,17 @@ impl JobRunner {
         }
     }
 
+    /// Full readiness: transcriber (binary + model) *and* preparer (ffmpeg),
+    /// so the GUI never enables a job that would fail at extraction.
+    pub fn check_ready(
+        &self,
+        model: ModelSize,
+        store: &crate::store::ModelStore,
+    ) -> Result<(), TranscribeError> {
+        self.transcriber.check_ready(model, store)?;
+        self.preparer.check_ready()
+    }
+
     pub fn run(&self, spec: &JobSpec, cancel: &CancelToken, tx: &Sender<JobEvent>) {
         run_job(
             self.preparer.as_ref(),

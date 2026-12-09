@@ -98,7 +98,7 @@ fresh-cache download e2e re-run before the final phase commit.
 
 ```json
 [
-  {"phase": 1, "name": "gui-correctness", "status": "pending",
+  {"phase": 1, "name": "gui-correctness", "status": "completed",
    "scope": ["path_text single source of truth", "CompletedJob source-bound save + confirm overwrite",
              "read-only transcript + Copy", "ffmpeg check_ready preflight + readiness aggregation",
              "path/save logic unit tests"],

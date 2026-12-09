@@ -275,6 +275,13 @@ pub type ProgressSink<'a> = &'a mut (dyn FnMut(JobEvent) + Send);
 /// every backend consumes. Kept outside `Transcriber` so backends never need
 /// to know about video formats.
 pub trait MediaPreparer: Send + Sync {
+    /// Verify the tool this preparer needs (e.g. ffmpeg binary) exists and
+    /// runs. Part of overall readiness: the GUI must never enable Transcribe
+    /// only to fail at audio extraction.
+    fn check_ready(&self) -> Result<(), TranscribeError> {
+        Ok(())
+    }
+
     fn prepare(
         &self,
         src: &std::path::Path,

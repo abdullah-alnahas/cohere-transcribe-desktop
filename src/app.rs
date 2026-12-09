@@ -2,7 +2,7 @@
 //! All behaviour lives in `store`/`runner`/`render`; this module only
 //! collects inputs, spawns one worker thread per job, and renders events.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,12 +34,21 @@ enum RunState {
     },
 }
 
+/// A finished job: the transcript plus the *exact* media file it was
+/// transcribed from. Save always targets this source, never whatever the
+/// user has typed into the path field since.
+struct CompletedJob {
+    source: PathBuf,
+    transcript: Transcript,
+}
+
 pub struct App {
     store: ModelStore,
     runner: JobRunner,
     mock_mode: bool,
 
-    picked: Option<PathBuf>,
+    /// Single source of truth for the media to transcribe. Browse and
+    /// drag-and-drop write into it; user edits always win (Spec 2 AC1).
     path_text: String,
     model: ModelSize,
     /// `"auto"` or a language code.
@@ -51,7 +60,11 @@ pub struct App {
     dl_rx: Option<Receiver<DownloadEvent>>,
     dl_cancel: Option<CancelToken>,
     logs: Vec<String>,
-    transcript: Option<Transcript>,
+    completed: Option<CompletedJob>,
+    /// Source of the job currently running; becomes `CompletedJob.source`.
+    pending_source: Option<PathBuf>,
+    /// Second click on Save confirms overwriting an existing output file.
+    confirm_overwrite: bool,
     notice: Option<String>,
     error: Option<String>,
 
@@ -77,7 +90,6 @@ impl App {
             store,
             runner,
             mock_mode,
-            picked: None,
             path_text: String::new(),
             model: ModelSize::default(),
             lang_code: "auto".to_string(),
@@ -87,7 +99,9 @@ impl App {
             dl_rx: None,
             dl_cancel: None,
             logs: Vec::new(),
-            transcript: None,
+            completed: None,
+            pending_source: None,
+            confirm_overwrite: false,
             notice: None,
             error: None,
             ready: Ok(()),
@@ -101,19 +115,11 @@ impl App {
             self.ready = Ok(());
             return;
         }
-        self.ready = self.runner.transcriber.check_ready(self.model, &self.store);
+        self.ready = self.runner.check_ready(self.model, &self.store);
     }
 
     fn selected_media(&self) -> Option<PathBuf> {
-        if let Some(p) = &self.picked {
-            return Some(p.clone());
-        }
-        let text = self.path_text.trim();
-        if text.is_empty() {
-            None
-        } else {
-            Some(PathBuf::from(text))
-        }
+        effective_source(&self.path_text)
     }
 
     fn is_running(&self) -> bool {
@@ -136,6 +142,7 @@ impl App {
         } else {
             Language::Code(self.lang_code.clone())
         };
+        self.pending_source = Some(media.clone());
         let spec = JobSpec {
             media_path: media,
             model: self.model,
@@ -155,7 +162,8 @@ impl App {
         };
         self.rx = Some(rx);
         self.logs.clear();
-        self.transcript = None;
+        self.completed = None;
+        self.confirm_overwrite = false;
         self.notice = None;
         self.error = None;
     }
@@ -244,7 +252,10 @@ impl App {
                     }
                 }
                 JobEvent::Completed(Ok(transcript)) => {
-                    self.transcript = Some(transcript);
+                    if let Some(source) = self.pending_source.take() {
+                        self.completed = Some(CompletedJob { source, transcript });
+                    }
+                    self.confirm_overwrite = false;
                     finished = true;
                 }
                 JobEvent::Completed(Err(TranscribeError::Cancelled)) => {
@@ -263,20 +274,111 @@ impl App {
         }
     }
 
+    /// Save the completed job's transcript next to *its own* source file.
+    /// If the target exists, the first click arms `confirm_overwrite` and
+    /// asks; only a second, confirmed click writes.
     fn save_transcript(&mut self) {
-        let (Some(transcript), Some(media)) = (&self.transcript, self.selected_media()) else {
-            return;
-        };
-        let target = media.with_extension("txt");
-        match std::fs::write(&target, render_txt(transcript)) {
-            Ok(()) => {
-                self.notice = Some(format!("Saved transcript to {}", target.display()));
+        let Some(done) = &self.completed else { return };
+        let target = dest_for(&done.source, "txt");
+        match save_decision(&target, self.confirm_overwrite) {
+            SaveDecision::NeedsConfirm => {
+                self.confirm_overwrite = true;
+                self.notice = Some(format!(
+                    "{} already exists — click Save again to overwrite it.",
+                    target.display()
+                ));
                 self.error = None;
             }
-            Err(e) => {
-                self.error = Some(format!("Could not save {}: {e}", target.display()));
+            SaveDecision::Write => {
+                let body = render_txt(&done.transcript);
+                match std::fs::write(&target, body) {
+                    Ok(()) => {
+                        self.confirm_overwrite = false;
+                        self.notice =
+                            Some(format!("Saved transcript to {}", target.display()));
+                        self.error = None;
+                    }
+                    Err(e) => {
+                        self.error =
+                            Some(format!("Could not save {}: {e}", target.display()));
+                    }
+                }
             }
         }
+    }
+}
+
+/// The media path the user currently means: simply the (trimmed) path field.
+/// There is no second, shadowing "picked" path — edits always win.
+fn effective_source(path_text: &str) -> Option<PathBuf> {
+    let text = path_text.trim();
+    if text.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(text))
+    }
+}
+
+/// Output path for a completed job: same stem as its source, new extension.
+fn dest_for(source: &Path, ext: &str) -> PathBuf {
+    source.with_extension(ext)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SaveDecision {
+    Write,
+    NeedsConfirm,
+}
+
+fn save_decision(dest: &Path, confirmed: bool) -> SaveDecision {
+    if dest.exists() && !confirmed {
+        SaveDecision::NeedsConfirm
+    } else {
+        SaveDecision::Write
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_edit_after_browse_always_wins() {
+        // Browse/drop fill the field; a later edit is the source. Regression:
+        // Spec 1 kept a separate `picked` path that shadowed typed edits.
+        let after_browse = "/videos/picked.mp4";
+        assert_eq!(
+            effective_source(after_browse),
+            Some(PathBuf::from("/videos/picked.mp4"))
+        );
+        let after_edit = "/videos/typed.mp4";
+        assert_eq!(
+            effective_source(after_edit),
+            Some(PathBuf::from("/videos/typed.mp4"))
+        );
+        assert_eq!(effective_source("   "), None);
+        assert_eq!(effective_source("  /a/b.mkv "), Some(PathBuf::from("/a/b.mkv")));
+    }
+
+    #[test]
+    fn save_targets_completed_jobs_own_source() {
+        // Even if the path field now names a different file, dest comes
+        // from the completed job's source.
+        let job_source = PathBuf::from("/media/lecture.mp4");
+        assert_eq!(
+            dest_for(&job_source, "txt"),
+            PathBuf::from("/media/lecture.txt")
+        );
+    }
+
+    #[test]
+    fn existing_output_requires_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("out.txt");
+        assert_eq!(save_decision(&dest, false), SaveDecision::Write);
+        std::fs::write(&dest, b"x").unwrap();
+        assert_eq!(save_decision(&dest, false), SaveDecision::NeedsConfirm);
+        assert_eq!(save_decision(&dest, true), SaveDecision::Write);
     }
 }
 
@@ -306,7 +408,6 @@ impl eframe::App for App {
                 .collect()
         });
         if let Some(first) = dropped.into_iter().next() {
-            self.picked = Some(first.clone());
             self.path_text = first.to_string_lossy().to_string();
         }
 
@@ -329,9 +430,14 @@ impl eframe::App for App {
                     let picked = rfd::FileDialog::new()
                         .add_filter("Media files", &MEDIA_EXTENSIONS)
                         .pick_file();
-                    if let Some(p) = picked {
-                        self.path_text = p.to_string_lossy().to_string();
-                        self.picked = Some(p);
+                    match picked {
+                        Some(p) => {
+                            self.path_text = p.to_string_lossy().to_string();
+                            self.notice = None;
+                        }
+                        None => {
+                            self.notice = Some("No file chosen.".to_string());
+                        }
                     }
                 }
                 ui.label("File (or drop it onto this window):");
@@ -341,10 +447,6 @@ impl eframe::App for App {
                     .desired_width(f32::INFINITY)
                     .hint_text("/path/to/video.mp4"),
             );
-            if self.path_text.trim().is_empty() {
-                self.picked = None;
-            }
-
             ui.add_space(6.0);
 
             // --- Options row ---
@@ -468,9 +570,14 @@ impl eframe::App for App {
                 {
                     self.cancel_job();
                 }
-                let can_save = !self.is_running() && self.transcript.is_some();
+                let can_save = !self.is_running() && self.completed.is_some();
+                let save_label = if self.confirm_overwrite {
+                    "💾 Click again to overwrite"
+                } else {
+                    "💾 Save .txt"
+                };
                 if ui
-                    .add_enabled(can_save, egui::Button::new("💾 Save .txt"))
+                    .add_enabled(can_save, egui::Button::new(save_label))
                     .clicked()
                 {
                     self.save_transcript();
@@ -483,17 +590,30 @@ impl eframe::App for App {
             ui.add_space(6.0);
 
             // --- Transcript ---
-            ui.label("Transcript:");
+            ui.horizontal(|ui| {
+                ui.label("Transcript:");
+                if self.completed.is_some()
+                    && ui.button("Copy").clicked()
+                {
+                    let text = self
+                        .completed
+                        .as_ref()
+                        .map(|c| c.transcript.text.clone())
+                        .unwrap_or_default();
+                    ui.ctx().copy_text(text);
+                    self.notice = Some("Transcript copied to clipboard.".to_string());
+                    self.error = None;
+                }
+            });
             egui::ScrollArea::vertical()
                 .id_salt("transcript")
                 .max_height(220.0)
                 .show(ui, |ui| {
-                    match &self.transcript {
-                        Some(t) => {
+                    match &self.completed {
+                        Some(done) => {
+                            // Honestly read-only: selectable text, no fake editor.
                             ui.add(
-                                egui::TextEdit::multiline(&mut t.text.clone())
-                                    .desired_width(f32::INFINITY)
-                                    .frame(false),
+                                egui::Label::new(&done.transcript.text).selectable(true),
                             );
                         }
                         None => {

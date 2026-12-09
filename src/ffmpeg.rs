@@ -25,7 +25,27 @@ impl FfmpegMediaPreparer {
     }
 }
 
+/// Resolve `name` against PATH (used when the configured ffmpeg path is a
+/// bare program name like `ffmpeg` rather than a filesystem path).
+pub fn find_in_path(name: &Path) -> Option<PathBuf> {
+    if name.components().count() > 1 || name.is_absolute() {
+        return name.is_file().then(|| name.to_path_buf());
+    }
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
 impl MediaPreparer for FfmpegMediaPreparer {
+    fn check_ready(&self) -> Result<(), TranscribeError> {
+        find_in_path(&self.ffmpeg)
+            .map(|_| ())
+            .ok_or_else(|| TranscribeError::BackendNotFound {
+                path: self.ffmpeg.clone(),
+            })
+    }
+
     fn prepare(
         &self,
         src: &Path,

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Spec 4 ratchet gate — run before every commit (enabled via
+# `git config core.hooksPath .githooks`). Fails only on NEW debt
+# against the frozen baseline: fmt clean, clippy -D warnings clean,
+# no unused dependencies, full test suite green.
+set -e
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+if command -v cargo-shear >/dev/null 2>&1; then
+    cargo shear
+else
+    echo "pre-commit: cargo-shear not found, skipping unused-dependency check" >&2
+fi
+cargo test

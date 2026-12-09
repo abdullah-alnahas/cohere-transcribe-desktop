@@ -63,7 +63,7 @@ arch/lessons routing only if facts changed. Commit:
   {"phase": 1, "name": "freeze-scan-ledger", "status": "completed"},
   {"phase": 2, "name": "cleanup-batches", "status": "pending"},
   {"phase": 3, "name": "fresh-context-review", "status": "pending"},
-  {"phase": 4, "name": "ratchet-gate", "status": "pending"},
+  {"phase": 4, "name": "ratchet-gate", "status": "completed"},
   {"phase": 5, "name": "verify-review", "status": "pending"}
 ]
 ```

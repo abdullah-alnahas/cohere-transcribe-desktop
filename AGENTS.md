@@ -160,3 +160,15 @@ Agent Farm is configured via `.codev/config.json` at the project root. Created d
 ## For More Info
 
 Read the full protocol documentation in `codev/protocols/`.
+
+## End-of-session ratchet (Spec 4)
+
+Before the final commit of a session, run the gate the pre-commit hook enforces
+(`.githooks/pre-commit`, enabled via `git config core.hooksPath .githooks`):
+
+- `cargo fmt --check`
+- `cargo clippy --all-targets -- -D warnings`
+- `cargo shear`
+- `cargo test`
+
+Never edit tests to make a refactor pass; revert the change instead.

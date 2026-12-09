@@ -103,7 +103,7 @@ fresh-cache download e2e re-run before the final phase commit.
              "read-only transcript + Copy", "ffmpeg check_ready preflight + readiness aggregation",
              "path/save logic unit tests"],
    "acs": ["AC1", "AC2", "AC9"]},
-  {"phase": 2, "name": "process-download-hardening", "status": "pending",
+  {"phase": 2, "name": "process-download-hardening", "status": "completed",
    "scope": ["bounded stderr ring", "probe timeouts", "unix process-group cancel",
              "download timeouts + Content-Length + streaming SHA-256",
              "transactional staging install + sentinel + UI repair for BackendFailed",

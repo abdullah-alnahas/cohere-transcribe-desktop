@@ -8,7 +8,7 @@
 
 use std::ffi::OsString;
 
-use crate::childproc::run_process;
+use crate::childproc::{probe_ok, run_process};
 use crate::domain::{
     CancelToken, Capabilities, JobEvent, ModelSize, ProgressSink, Stage, TranscribeError,
     TranscribeRequest, Transcriber, Transcript,
@@ -37,21 +37,18 @@ impl CliTranscriber {
         if !bin.is_file() {
             return Err(TranscribeError::BackendNotFound { path: bin });
         }
-        let out = run_process(&bin, &[OsString::from("--help")], &CancelToken::new(), &mut |_| {})?;
-        match out.exit_code {
-            Some(0) => Ok(()),
-            code => Err(TranscribeError::BackendFailed {
-                exit: code,
-                stderr_tail: if out.stderr_tail.is_empty() {
-                    format!(
-                        "`{} --help` exited {:?} (127 usually means a bundled library is missing next to the binary)",
-                        bin.display(),
-                        code
-                    )
-                } else {
-                    out.stderr_tail
-                },
-            }),
+        // Bounded probe (Spec 2 AC3): a hung binary can no longer wedge
+        // readiness forever.
+        if probe_ok(&bin, &[OsString::from("--help")], std::time::Duration::from_secs(10)) {
+            Ok(())
+        } else {
+            Err(TranscribeError::BackendFailed {
+                exit: None,
+                stderr_tail: format!(
+                    "`{} --help` did not exit 0 within 10s (a 127 exit usually means a bundled library is missing next to the binary)",
+                    bin.display()
+                ),
+            })
         }
     }
 }

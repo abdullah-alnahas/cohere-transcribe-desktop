@@ -515,10 +515,14 @@ impl eframe::App for App {
                         self.store.cache_root().display()
                     ),
                 );
+                // Repair is also offered for a corrupt installed
+                // binary that fails its probe (Spec 2 AC4): ensure_binary
+                // reinstalls transactionally when the probe fails.
                 let downloadable = matches!(
                     e,
                     TranscribeError::BackendNotFound { .. }
                         | TranscribeError::ModelMissing { .. }
+                        | TranscribeError::BackendFailed { .. }
                 );
                 if downloadable && !self.mock_mode {
                     ui.horizontal(|ui| {

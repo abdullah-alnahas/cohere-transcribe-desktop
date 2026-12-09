@@ -3,13 +3,15 @@
 //! Two pinned artifacts, fetched over HTTPS into the cache only — user
 //! media never leaves the machine:
 //! - the upstream `transcribe` release zip (tag + SHA-256 pinned from the
-//!   Phase 1 probe; verified before unpacking; contents flattened so the
-//!   binary and its `libtorch/` sit side by side in `bin/`);
-//! - the four model files per `ModelSize` from Hugging Face `resolve/main`.
+//!   Phase 1 probe; verified before unpacking; unpacked into a staging
+//!   directory and promoted atomically, so an interrupted install never
+//!   wedges the cache — Spec 2 AC4);
+//! - the four model files per `ModelSize` from Hugging Face at a pinned
+//!   revision, size-checked (and SHA-256-checked for the weights) against
+//!   `store::model_spec` manifests (Spec 2 AC5).
 //!
 //! Downloads write to a `*.download` temp file and rename into place, so a
-//! cancelled/interrupted download never satisfies the preflight check
-//! (`check_ready` requires all four non-empty files).
+//! cancelled/interrupted download never satisfies the preflight check.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -17,8 +19,13 @@ use std::sync::mpsc::Sender;
 
 use sha2::{Digest, Sha256};
 
+use crate::childproc::probe_ok;
 use crate::domain::{CancelToken, ModelSize, TranscribeError};
-use crate::store::{ModelStore, MODEL_FILES};
+use crate::store::{model_spec, ModelFileSpec, ModelStore};
+
+/// Written into `bin/` after a verified transactional install. Its absence
+/// on an older (Spec 1) install is healed by the probe fast-path.
+pub const COMPLETE_SENTINEL: &str = ".complete";
 
 /// Pinned upstream release (verified in the Phase 1 probe, 2026-12-10).
 pub const TRANSCRIBE_RELEASE_TAG: &str = "v2.0.0";
@@ -41,14 +48,17 @@ pub fn transcribe_zip_url() -> String {
 }
 
 pub fn model_file_url(size: ModelSize, file: &str) -> String {
+    // Pinned revision, never the mutable `main` (Spec 2 AC5).
     format!(
-        "https://huggingface.co/{}/resolve/main/{file}",
-        size.hf_repo()
+        "https://huggingface.co/{}/resolve/{}/{file}",
+        size.hf_repo(),
+        model_spec(size).revision
     )
 }
 
 /// Download `url` to `dest` (via a sibling temp file), honouring cancel
-/// between chunks and logging progress roughly every 16 MB.
+/// between chunks and logging progress (MB and % when Content-Length is
+/// known) roughly every 16 MB. Connect/read timeouts bound a stalled server.
 fn download_to(
     url: &str,
     dest: &Path,
@@ -61,10 +71,17 @@ fn download_to(
     let tmp_name = format!("{}.download", dest.file_name().unwrap_or_default().to_string_lossy());
     let tmp = dest.with_file_name(tmp_name);
 
-    let response = ureq::get(url).call().map_err(|e| TranscribeError::DownloadFailed {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(30))
+        .timeout_read(std::time::Duration::from_secs(120))
+        .build();
+    let response = agent.get(url).call().map_err(|e| TranscribeError::DownloadFailed {
         url: url.to_string(),
         message: e.to_string(),
     })?;
+    let content_length: Option<u64> = response
+        .header("Content-Length")
+        .and_then(|v| v.parse().ok());
     let mut reader = response.into_reader();
     let mut file = std::fs::File::create(&tmp)?;
     let mut buf = [0u8; 64 * 1024];
@@ -86,46 +103,138 @@ fn download_to(
         file.write_all(&buf[..n])?;
         total += n as u64;
         if total >= next_log_at {
-            emit(DownloadEvent::Log(format!(
-                "downloading {}: {} MB…",
-                dest.file_name().unwrap_or_default().to_string_lossy(),
-                total / (1024 * 1024)
-            )));
+            let name = dest.file_name().unwrap_or_default().to_string_lossy();
+            match content_length {
+                Some(len) if len > 0 => {
+                    let pct = total * 100 / len;
+                    emit(DownloadEvent::Log(format!(
+                        "downloading {name}: {} MB ({pct}%)…",
+                        total / (1024 * 1024)
+                    )));
+                }
+                _ => {
+                    emit(DownloadEvent::Log(format!(
+                        "downloading {name}: {} MB…",
+                        total / (1024 * 1024)
+                    )));
+                }
+            }
             next_log_at += 16 * 1024 * 1024;
         }
     }
     drop(file);
-    std::fs::rename(&tmp, dest)?;
+    rename_replace(&tmp, dest)?;
     Ok(())
 }
 
+/// Rename `src` onto `dest`, replacing an existing destination file.
+/// Windows refuses rename-over-existing for files; remove first there.
+pub fn rename_replace(src: &Path, dest: &Path) -> Result<(), TranscribeError> {
+    match std::fs::rename(src, dest) {
+        Ok(()) => Ok(()),
+        Err(e) if dest.exists() => {
+            let _ = std::fs::remove_file(dest);
+            std::fs::rename(src, dest).map_err(TranscribeError::from)
+        }
+        Err(e) => Err(TranscribeError::from(e)),
+    }
+}
+
+/// Streaming SHA-256 (never whole-file in RAM — the zip is 132 MB and the
+/// Full weights 4.3 GB).
 pub fn sha256_hex(path: &Path) -> Result<String, TranscribeError> {
-    let bytes = std::fs::read(path)?;
+    let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
-    hasher.update(&bytes);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
     Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Install the pinned `transcribe` binary (+ bundled libtorch) if missing.
+/// Verify `path` against a pinned file spec: exact size, plus SHA-256 when
+/// the spec carries one. `what` identifies the artifact in errors.
+fn verify_pinned(path: &Path, spec: &ModelFileSpec, what: &str) -> Result<(), TranscribeError> {
+    let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if len != spec.size {
+        return Err(TranscribeError::DownloadFailed {
+            url: what.to_string(),
+            message: format!("size mismatch for {}: expected {} bytes, got {len}", spec.name, spec.size),
+        });
+    }
+    if let Some(expected) = spec.sha256 {
+        let got = sha256_hex(path)?;
+        if got != expected {
+            return Err(TranscribeError::DownloadFailed {
+                url: what.to_string(),
+                message: format!("SHA-256 mismatch for {} (expected {expected}, got {got})", spec.name),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn file_matches_spec(path: &Path, spec: &ModelFileSpec) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    if std::fs::metadata(path).map(|m| m.len() != spec.size).unwrap_or(true) {
+        return false;
+    }
+    match spec.sha256 {
+        Some(expected) => sha256_hex(path).ok().as_deref() == Some(expected),
+        None => true,
+    }
+}
+
+/// Install the pinned `transcribe` binary (+ bundled libtorch) if missing
+/// or corrupt. Transactional (Spec 2 AC4): the zip is verified, unpacked
+/// into a staging sibling dir, sentinel-stamped, then swapped into place —
+/// the previous install is only replaced once the new one is complete, and
+/// restored if the swap fails. An existing binary that fails its `--help`
+/// probe is treated as corrupt and reinstalled (the UI repair path).
 pub fn ensure_binary(
     store: &ModelStore,
     cancel: &CancelToken,
     emit: DownloadSink<'_>,
 ) -> Result<(), TranscribeError> {
     let bin = store.binary_path();
-    if bin.is_file() {
-        emit(DownloadEvent::Log(format!(
-            "transcribe binary already present: {}",
-            bin.display()
-        )));
-        return Ok(());
-    }
     let target_dir: PathBuf = bin
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| store.bin_dir());
-    std::fs::create_dir_all(&target_dir)?;
-    let zip_path = target_dir.join(TRANSCRIBE_ZIP_NAME);
+
+    if bin.is_file()
+        && probe_ok(&bin, &[std::ffi::OsString::from("--help")], std::time::Duration::from_secs(10))
+    {
+        emit(DownloadEvent::Log(format!(
+            "transcribe binary already present: {}",
+            bin.display()
+        )));
+        // Heal Spec 1 installs that predate the sentinel.
+        let sentinel = target_dir.join(COMPLETE_SENTINEL);
+        if !sentinel.is_file() {
+            let _ = std::fs::write(&sentinel, TRANSCRIBE_ZIP_SHA256);
+        }
+        return Ok(());
+    }
+    if bin.is_file() {
+        emit(DownloadEvent::Log(
+            "existing transcribe binary failed its probe — reinstalling…".to_string(),
+        ));
+    }
+
+    let parent_dir: PathBuf = target_dir
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| store.cache_root().to_path_buf());
+    std::fs::create_dir_all(&parent_dir)?;
+    let downloads_dir = parent_dir.join("downloads");
+    let zip_path = downloads_dir.join(TRANSCRIBE_ZIP_NAME);
     let url = transcribe_zip_url();
 
     let zip_ok = zip_path.is_file() && sha256_hex(&zip_path).ok().as_deref() == Some(TRANSCRIBE_ZIP_SHA256);
@@ -145,15 +254,67 @@ pub fn ensure_binary(
             });
         }
     }
-    emit(DownloadEvent::Log("unpacking transcribe release…".to_string()));
-    extract_zip_flatten(&zip_path, &target_dir)?;
-    let _ = std::fs::remove_file(&zip_path);
+
+    let pid = std::process::id();
+    let staging = parent_dir.join(format!(".bin-staging-{pid}"));
+    let backup = parent_dir.join(format!(".bin-old-{pid}"));
+    let _ = std::fs::remove_dir_all(&staging);
+    let _ = std::fs::remove_dir_all(&backup);
+    std::fs::create_dir_all(&staging)?;
+
+    let unpack = (|| -> Result<PathBuf, TranscribeError> {
+        emit(DownloadEvent::Log("unpacking transcribe release…".to_string()));
+        extract_zip_flatten(&zip_path, &staging)?;
+        let staged_bin_name = bin
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_else(|| "transcribe".into());
+        if !staging.join(&staged_bin_name).is_file() {
+            return Err(TranscribeError::InvalidOutput(format!(
+                "after unpacking, binary still missing at {}",
+                staging.join(&staged_bin_name).display()
+            )));
+        }
+        std::fs::write(staging.join(COMPLETE_SENTINEL), TRANSCRIBE_ZIP_SHA256)?;
+        Ok(staged_bin_name.into())
+    })();
+    if let Err(e) = unpack {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+
+    // Promote: move old install aside, staging in, drop old. Restore on failure.
+    let had_old = target_dir.is_dir();
+    if had_old {
+        std::fs::rename(&target_dir, &backup)?;
+    }
+    match std::fs::rename(&staging, &target_dir) {
+        Ok(()) => {
+            if had_old {
+                let _ = std::fs::remove_dir_all(&backup);
+            }
+        }
+        Err(e) => {
+            if had_old {
+                let _ = std::fs::rename(&backup, &target_dir);
+            }
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(TranscribeError::Io(format!(
+                "installing unpacked binary into {}: {e}",
+                target_dir.display()
+            )));
+        }
+    }
     if !bin.is_file() {
         return Err(TranscribeError::InvalidOutput(format!(
-            "after unpacking, binary still missing at {}",
+            "after install, binary still missing at {}",
             bin.display()
         )));
     }
+    emit(DownloadEvent::Log(format!(
+        "transcribe binary installed: {}",
+        bin.display()
+    )));
     Ok(())
 }
 
@@ -218,7 +379,10 @@ pub fn extract_zip_flatten(zip_path: &Path, target_dir: &Path) -> Result<(), Tra
     Ok(())
 }
 
-/// Download any missing model files for `size` into the cache.
+/// Download any missing/mismatched model files for `size` into the cache.
+/// Each file is checked against its pinned spec (exact size; SHA-256 for
+/// the weights) and re-downloaded on mismatch, then verified again after
+/// download (Spec 2 AC5).
 pub fn ensure_model(
     store: &ModelStore,
     size: ModelSize,
@@ -227,18 +391,22 @@ pub fn ensure_model(
 ) -> Result<(), TranscribeError> {
     let dir = store.model_dir(size);
     std::fs::create_dir_all(&dir)?;
-    for file in MODEL_FILES {
-        let dest = dir.join(file);
-        if dest.is_file() && std::fs::metadata(&dest).map(|m| m.len() > 0).unwrap_or(false) {
+    for spec in model_spec(size).files {
+        let dest = dir.join(spec.name);
+        if file_matches_spec(&dest, spec) {
             continue;
         }
-        let url = model_file_url(size, file);
+        let url = model_file_url(size, spec.name);
         emit(DownloadEvent::Log(format!(
             "downloading {} ({})…",
-            file,
+            spec.name,
             size.label()
         )));
         download_to(&url, &dest, cancel, emit)?;
+        if let Err(e) = verify_pinned(&dest, spec, &url) {
+            let _ = std::fs::remove_file(&dest);
+            return Err(e);
+        }
     }
     let missing = store.missing_model_files(size);
     if !missing.is_empty() {
@@ -292,11 +460,11 @@ mod tests {
         );
         assert_eq!(
             model_file_url(ModelSize::Nano, "config.json"),
-            "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/main/config.json"
+            "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/5c711e69110b7a9759876fe2e1ad4d831ab7bdc8/config.json"
         );
         assert_eq!(
             model_file_url(ModelSize::Full, "model.safetensors"),
-            "https://huggingface.co/CohereLabs/cohere-transcribe-2.0/resolve/main/model.safetensors"
+            "https://huggingface.co/CohereLabs/cohere-transcribe-2.0/resolve/48365bd792a8542f8a833ee468c261106a9dc80d/model.safetensors"
         );
     }
 
@@ -341,25 +509,76 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    fn write_probe_ok_script(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn ensure_all_skips_present_binary_and_complete_model() {
-        // No network: pre-populate a complete cache, ensure_* must no-op.
+    fn ensure_binary_skips_probe_ok_existing_binary() {
+        // No network: a present binary that answers `--help` with exit 0 is
+        // left alone (and the sentinel healed).
         let tmp = tempfile::tempdir().unwrap();
         let store = ModelStore::with_root(tmp.path().join("cache"));
-        std::fs::create_dir_all(store.binary_path().parent().unwrap()).unwrap();
-        std::fs::write(store.binary_path(), b"bin").unwrap();
-        for f in MODEL_FILES {
-            let p = store.model_dir(ModelSize::Nano).join(f);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, b"x").unwrap();
-        }
+        write_probe_ok_script(&store.binary_path());
         let mut logs = Vec::new();
-        ensure_all(&store, ModelSize::Nano, &CancelToken::new(), &mut |e| {
+        ensure_binary(&store, &CancelToken::new(), &mut |e| {
             if let DownloadEvent::Log(l) = e {
                 logs.push(l);
             }
         })
         .unwrap();
         assert!(logs.iter().any(|l| l.contains("already present")));
+        assert!(store.bin_dir().join(COMPLETE_SENTINEL).is_file());
+    }
+
+    #[test]
+    fn verify_pinned_rejects_size_and_sha_mismatch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("model.safetensors");
+        std::fs::write(&p, b"abc").unwrap();
+        let spec = ModelFileSpec {
+            name: "model.safetensors",
+            size: 912147414,
+            sha256: Some("4b59b6cec716eb988ac7e2e519293d42c5ddd6c615f58914849508f6d2bedc14"),
+        };
+        let err = verify_pinned(&p, &spec, "test-url").unwrap_err();
+        assert!(matches!(err, TranscribeError::DownloadFailed { .. }), "got {err:?}");
+        // Right size, wrong hash still fails.
+        let spec2 = ModelFileSpec { name: "model.safetensors", size: 3, sha256: Some(Box::leak("0".repeat(64).into_boxed_str())) };
+        assert!(verify_pinned(&p, &spec2, "test-url").is_err());
+        // Right size + right hash passes.
+        let good = ModelFileSpec {
+            name: "model.safetensors",
+            size: 3,
+            sha256: Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+        };
+        verify_pinned(&p, &good, "test-url").unwrap();
+        assert!(file_matches_spec(&p, &good));
+        assert!(!file_matches_spec(&p, &spec2));
+    }
+
+    #[test]
+    fn extract_rejects_zip_slip_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip_path = tmp.path().join("evil.zip");
+        {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("pkg/transcribe", opts).unwrap();
+            zw.write_all(b"bin").unwrap();
+            zw.start_file("../evil.txt", opts).unwrap();
+            zw.write_all(b"evil").unwrap();
+            zw.finish().unwrap();
+        }
+        let out = tmp.path().join("bin");
+        extract_zip_flatten(&zip_path, &out).unwrap();
+        assert!(out.join("transcribe").is_file());
+        assert!(!tmp.path().join("evil.txt").exists(), "zip-slip escaped the target dir");
     }
 }

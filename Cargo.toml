@@ -13,5 +13,8 @@ tempfile = "3"
 ureq = { version = "2", features = ["tls"] }
 zip = "2"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [profile.release]
 lto = "thin"

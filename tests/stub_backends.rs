@@ -12,7 +12,7 @@ use cohere_transcribe_desktop::domain::{
     Transcriber, TranscriptMode,
 };
 use cohere_transcribe_desktop::ffmpeg::FfmpegMediaPreparer;
-use cohere_transcribe_desktop::store::{ModelStore, MODEL_FILES};
+use cohere_transcribe_desktop::store::{model_spec, ModelStore};
 
 fn write_executable(path: &Path, script: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -21,10 +21,12 @@ fn write_executable(path: &Path, script: &str) {
 }
 
 fn touch_model_files(store: &ModelStore, size: ModelSize) {
-    for f in MODEL_FILES {
-        let p = store.model_dir(size).join(f);
+    // Sparse files at the pinned sizes: exact metadata, ~no disk/RAM.
+    for spec in model_spec(size).files {
+        let p = store.model_dir(size).join(spec.name);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, b"x").unwrap();
+        let f = std::fs::File::create(&p).unwrap();
+        f.set_len(spec.size).unwrap();
     }
 }
 
@@ -235,4 +237,48 @@ fn ffmpeg_preparer_builds_expected_argv_and_creates_wav() {
         assert!(argv.contains(&expected.to_string()), "missing {expected} in {argv:?}");
     }
     assert_eq!(argv.last().unwrap(), &dst.to_string_lossy().to_string());
+}
+
+#[test]
+fn ffmpeg_failure_maps_to_backend_failed_with_stderr() {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = tmp.path().join("fake-ffmpeg");
+    write_executable(
+        &stub,
+        "#!/bin/sh\necho 'moov atom not found' >&2\nexit 3\n",
+    );
+    let prep = FfmpegMediaPreparer::new(stub);
+    let dst = tmp.path().join("audio.wav");
+    let err = prep
+        .prepare(Path::new("broken.mkv"), &dst, &CancelToken::new(), &mut |_| {})
+        .unwrap_err();
+    match err {
+        TranscribeError::BackendFailed { exit, stderr_tail } => {
+            assert_eq!(exit, Some(3));
+            assert!(stderr_tail.contains("moov atom not found"), "tail={stderr_tail:?}");
+        }
+        other => panic!("expected BackendFailed, got {other:?}"),
+    }
+    assert!(!dst.exists(), "failed ffmpeg must not leave a fake wav behind");
+}
+
+#[test]
+fn ffmpeg_check_ready_distinguishes_missing_and_broken() {
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("no-such-ffmpeg");
+    let prep = FfmpegMediaPreparer::new(missing.clone());
+    let err = prep.check_ready().unwrap_err();
+    assert!(
+        matches!(err, TranscribeError::BackendNotFound { ref path } if path == &missing),
+        "got {err:?}"
+    );
+
+    let broken = tmp.path().join("fake-ffmpeg");
+    write_executable(&broken, "#!/bin/sh\nexit 1\n");
+    let prep = FfmpegMediaPreparer::new(broken);
+    let err = prep.check_ready().unwrap_err();
+    assert!(
+        matches!(err, TranscribeError::BackendFailed { .. }),
+        "got {err:?}"
+    );
 }

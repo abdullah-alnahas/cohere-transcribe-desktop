@@ -28,6 +28,60 @@ pub const MODEL_FILES: [&str; 4] = [
     "model.safetensors",
 ];
 
+/// Pinned expectation for one model file: exact byte size, plus SHA-256
+/// where the artifact is large enough to matter (`model.safetensors`).
+/// Sizes/hashes captured from the HF API (`?blobs=true`) for the pinned
+/// revisions below, 2026-12-10 (Spec 2 AC5).
+#[derive(Clone, Copy, Debug)]
+pub struct ModelFileSpec {
+    pub name: &'static str,
+    pub size: u64,
+    pub sha256: Option<&'static str>,
+}
+
+/// Pinned expectation for a whole model: HF revision (URLs resolve against
+/// it, never the mutable `main`) and its file specs.
+#[derive(Clone, Copy, Debug)]
+pub struct ModelSpec {
+    pub revision: &'static str,
+    pub files: &'static [ModelFileSpec],
+}
+
+const NANO_SPEC: ModelSpec = ModelSpec {
+    revision: "5c711e69110b7a9759876fe2e1ad4d831ab7bdc8",
+    files: &[
+        ModelFileSpec { name: "config.json", size: 1936, sha256: None },
+        ModelFileSpec { name: "processor_config.json", size: 1187, sha256: None },
+        ModelFileSpec { name: "tokenizer.json", size: 1816684, sha256: None },
+        ModelFileSpec {
+            name: "model.safetensors",
+            size: 912147414,
+            sha256: Some("4b59b6cec716eb988ac7e2e519293d42c5ddd6c615f58914849508f6d2bedc14"),
+        },
+    ],
+};
+
+const FULL_SPEC: ModelSpec = ModelSpec {
+    revision: "48365bd792a8542f8a833ee468c261106a9dc80d",
+    files: &[
+        ModelFileSpec { name: "config.json", size: 1938, sha256: None },
+        ModelFileSpec { name: "processor_config.json", size: 1187, sha256: None },
+        ModelFileSpec { name: "tokenizer.json", size: 1816684, sha256: None },
+        ModelFileSpec {
+            name: "model.safetensors",
+            size: 4294823566,
+            sha256: Some("fa297096a0ca09110b7d21c89a8987ed5e8bfbd377809221dd45f0da11319e30"),
+        },
+    ],
+};
+
+pub fn model_spec(size: ModelSize) -> &'static ModelSpec {
+    match size {
+        ModelSize::Nano => &NANO_SPEC,
+        ModelSize::Full => &FULL_SPEC,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ModelStore {
     cache_root: PathBuf,
@@ -94,15 +148,6 @@ impl ModelStore {
         self.bin_dir().join("transcribe")
     }
 
-    /// Directory holding the binary's bundled runtime libraries. The CLI
-    /// backend sets this as the child's `LD_LIBRARY_PATH` (child only).
-    pub fn binary_lib_dir(&self) -> PathBuf {
-        self.binary_path()
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| self.bin_dir())
-    }
-
     /// ffmpeg executable: `$FFMPEG_BIN` override, else `ffmpeg` on PATH.
     pub fn ffmpeg_path(&self) -> PathBuf {
         match std::env::var("FFMPEG_BIN") {
@@ -111,16 +156,20 @@ impl ModelStore {
         }
     }
 
-    /// Model file names still missing/non-empty-check failing in `size`'s dir.
+    /// Model file names still missing or size-mismatched in `size`'s dir.
+    /// (SHA-256 of the weights is verified at download time in
+    /// `download::ensure_model`, not on every readiness check.)
     pub fn missing_model_files(&self, size: ModelSize) -> Vec<String> {
         let dir = self.model_dir(size);
-        MODEL_FILES
+        model_spec(size)
+            .files
             .iter()
-            .filter(|name| {
-                let p = dir.join(name);
-                !p.is_file() || std::fs::metadata(&p).map(|m| m.len() == 0).unwrap_or(true)
+            .filter(|spec| {
+                let p = dir.join(spec.name);
+                !p.is_file()
+                    || std::fs::metadata(&p).map(|m| m.len() != spec.size).unwrap_or(true)
             })
-            .map(|s| s.to_string())
+            .map(|spec| spec.name.to_string())
             .collect()
     }
 
@@ -176,6 +225,15 @@ mod tests {
         std::fs::write(path, b"x").unwrap();
     }
 
+    /// Write a (sparse) file of the exact pinned size for `size`/`name`.
+    fn touch_sized(store: &ModelStore, size: ModelSize, name: &str) {
+        let spec = model_spec(size).files.iter().find(|f| f.name == name).unwrap();
+        let p = store.model_dir(size).join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let f = std::fs::File::create(&p).unwrap();
+        f.set_len(spec.size).unwrap();
+    }
+
     #[test]
     fn model_dirs_are_side_by_side() {
         let store = ModelStore::with_root(PathBuf::from("/tmp/cache"));
@@ -215,9 +273,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = ModelStore::with_root(tmp.path().to_path_buf());
         touch(&store.binary_path());
-        // Only write two of the four files.
-        touch(&store.model_dir(ModelSize::Nano).join("config.json"));
-        touch(&store.model_dir(ModelSize::Nano).join("tokenizer.json"));
+        // Only write two of the four files (at their pinned sizes).
+        touch_sized(&store, ModelSize::Nano, "config.json");
+        touch_sized(&store, ModelSize::Nano, "tokenizer.json");
         match store.check_ready(ModelSize::Nano) {
             Err(TranscribeError::ModelMissing { dir, missing }) => {
                 assert_eq!(dir, store.model_dir(ModelSize::Nano));
@@ -234,10 +292,34 @@ mod tests {
         touch(&store.binary_path());
         for size in [ModelSize::Nano, ModelSize::Full] {
             for f in MODEL_FILES {
-                touch(&store.model_dir(size).join(f));
+                touch_sized(&store, size, f);
             }
             assert!(store.is_model_complete(size));
             store.check_ready(size).unwrap();
+        }
+    }
+
+    #[test]
+    fn wrong_size_model_file_counts_as_missing() {
+        // Spec 2 AC5: non-empty is not enough anymore — a truncated or
+        // corrupted download must not satisfy preflight.
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ModelStore::with_root(tmp.path().to_path_buf());
+        touch_sized(&store, ModelSize::Nano, "config.json");
+        // Truncate tokenizer.json one byte short of its pinned size.
+        let f = store.model_dir(ModelSize::Nano).join("tokenizer.json");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::File::create(&f).unwrap().set_len(1816684 - 1).unwrap();
+        let missing = store.missing_model_files(ModelSize::Nano);
+        assert!(missing.contains(&"tokenizer.json".to_string()), "missing={missing:?}");
+        assert!(!missing.contains(&"config.json".to_string()), "missing={missing:?}");
+    }
+
+    #[test]
+    fn manifest_matches_model_files_list() {
+        for size in [ModelSize::Nano, ModelSize::Full] {
+            let names: Vec<&str> = model_spec(size).files.iter().map(|f| f.name).collect();
+            assert_eq!(names, MODEL_FILES.to_vec());
         }
     }
 

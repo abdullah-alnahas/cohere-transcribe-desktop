@@ -39,11 +39,26 @@ pub fn find_in_path(name: &Path) -> Option<PathBuf> {
 
 impl MediaPreparer for FfmpegMediaPreparer {
     fn check_ready(&self) -> Result<(), TranscribeError> {
-        find_in_path(&self.ffmpeg)
-            .map(|_| ())
-            .ok_or_else(|| TranscribeError::BackendNotFound {
+        let resolved = find_in_path(&self.ffmpeg).ok_or_else(|| {
+            TranscribeError::BackendNotFound {
                 path: self.ffmpeg.clone(),
+            }
+        })?;
+        if crate::childproc::probe_ok(
+            &resolved,
+            &[std::ffi::OsString::from("--version")],
+            std::time::Duration::from_secs(5),
+        ) {
+            Ok(())
+        } else {
+            Err(TranscribeError::BackendFailed {
+                exit: None,
+                stderr_tail: format!(
+                    "ffmpeg at {} did not run `--version` successfully (set FFMPEG_BIN to a working ffmpeg)",
+                    resolved.display()
+                ),
             })
+        }
     }
 
     fn prepare(

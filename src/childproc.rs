@@ -10,11 +10,33 @@
 //!   bundled libtorch via `$ORIGIN/libtorch/lib`, no `LD_LIBRARY_PATH`
 //!   needed — proven in the Phase 1 probe).
 
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
+
+/// Upper bound on stderr lines kept for the error tail. Lines are still
+/// forwarded live; only the retained tail is capped (Spec 2 AC3).
+const STDERR_RING_CAP: usize = 500;
+
+/// Kill `child`: on Unix the whole process group (the child was started as
+/// a group leader, so grandchildren ffmpeg/transcribe may spawn die too),
+/// elsewhere just the direct child. Caller reaps with `wait()`.
+fn kill_child_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let pgid = child.id() as i32;
+        if pgid > 0 {
+            // SAFETY: positive pid is a group id we created via process_group(0).
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+}
 
 use crate::domain::{CancelToken, TranscribeError};
 
@@ -38,6 +60,12 @@ pub fn run_process(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Own process group on Unix so cancel can kill the whole tree.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
 
     // A just-written executable can briefly fail with ETXTBSY (26) —
     // freshly extracted download, or a stub script in tests. Retry briefly (bounded).
@@ -91,13 +119,19 @@ pub fn run_process(
         });
     }
 
-    let mut stderr_lines: Vec<String> = Vec::new();
+    let mut stderr_ring: VecDeque<String> = VecDeque::new();
+    let push_line = |ring: &mut VecDeque<String>, line: String, on_log: &mut dyn FnMut(String)| {
+        if ring.len() >= STDERR_RING_CAP {
+            ring.pop_front();
+        }
+        ring.push_back(line.clone());
+        on_log(line);
+    };
     let status;
     loop {
         // Forward any log lines that arrived.
         while let Ok(line) = err_rx.try_recv() {
-            stderr_lines.push(line.clone());
-            on_log(line);
+            push_line(&mut stderr_ring, line, on_log);
         }
         match child.try_wait() {
             Ok(Some(s)) => {
@@ -106,14 +140,14 @@ pub fn run_process(
             }
             Ok(None) => {
                 if cancel.is_cancelled() {
-                    let _ = child.kill();
+                    kill_child_tree(&mut child);
                     let _ = child.wait();
                     return Err(TranscribeError::Cancelled);
                 }
                 std::thread::sleep(Duration::from_millis(25));
             }
             Err(e) => {
-                let _ = child.kill();
+                kill_child_tree(&mut child);
                 let _ = child.wait();
                 return Err(TranscribeError::Io(format!("waiting on {}: {e}", exe.display())));
             }
@@ -124,16 +158,14 @@ pub fn run_process(
     // drain threads hit EOF, which follows process exit.
     let stdout_bytes = out_rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
     while let Ok(line) = err_rx.try_recv() {
-        stderr_lines.push(line.clone());
-        on_log(line);
+        push_line(&mut stderr_ring, line, on_log);
     }
     // Brief grace period for the stderr thread to flush trailing lines.
     let deadline = std::time::Instant::now() + Duration::from_millis(200);
     loop {
         match err_rx.recv_timeout(Duration::from_millis(25)) {
             Ok(line) => {
-                stderr_lines.push(line.clone());
-                on_log(line);
+                push_line(&mut stderr_ring, line, on_log);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if std::time::Instant::now() >= deadline {
@@ -144,11 +176,28 @@ pub fn run_process(
         }
     }
 
+    let stderr_lines: Vec<String> = stderr_ring.into_iter().collect();
     Ok(ProcessOutput {
         exit_code: status.code(),
         stdout: String::from_utf8_lossy(&stdout_bytes).to_string(),
         stderr_tail: tail_lines(&stderr_lines, 10),
     })
+}
+
+/// Run `exe args…` expecting a fast exit 0 within `timeout` (readiness
+/// probes: `--help`, `--version`). False on spawn failure, timeout kill,
+/// or non-zero exit.
+pub fn probe_ok(exe: &Path, args: &[std::ffi::OsString], timeout: Duration) -> bool {
+    let cancel = CancelToken::new();
+    let timer_cancel = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(timeout);
+        timer_cancel.cancel();
+    });
+    matches!(
+        run_process(exe, args, &cancel, &mut |_| {}),
+        Ok(out) if out.exit_code == Some(0)
+    )
 }
 
 pub fn tail_lines(lines: &[String], n: usize) -> String {

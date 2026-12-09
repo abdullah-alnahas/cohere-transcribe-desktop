@@ -196,6 +196,9 @@ pub struct App {
     completed: Option<CompletedJob>,
     /// Source of the job currently running; becomes `CompletedJob.source`.
     pending_source: Option<PathBuf>,
+    /// Set when a job completes so the panel can scroll the result
+    /// card into view exactly once.
+    result_just_shown: bool,
     /// Output path a second Save click would overwrite (confirmation).
     confirm_target: Option<PathBuf>,
     notice: Option<String>,
@@ -242,6 +245,7 @@ impl App {
             logs: Vec::new(),
             completed: None,
             pending_source: None,
+            result_just_shown: false,
             confirm_target: None,
             notice: None,
             error: None,
@@ -440,6 +444,7 @@ impl App {
                         Ok(transcript) => {
                             if let Some(source) = self.pending_source.take() {
                                 self.completed = Some(CompletedJob { source, transcript });
+                                self.result_just_shown = true;
                             }
                             self.confirm_target = None;
                         }
@@ -466,6 +471,25 @@ impl App {
                         self.word_timestamps = false;
                     }
                 }
+            }
+        }
+    }
+
+    /// Open the media file picker and put the choice into the path
+    /// field — the single source of truth (see `effective_source`).
+    fn browse_for_file(&mut self) {
+        let picked = rfd::FileDialog::new()
+            .add_filter("Media files", &MEDIA_EXTENSIONS)
+            .pick_file();
+        match picked {
+            Some(p) => {
+                self.path_text = p.to_string_lossy().to_string();
+                self.notice = None;
+            }
+            None => {
+                self.notice =
+                    Some("No file chosen. You can also drop a file onto this window.".to_string());
+                self.error = None;
             }
         }
     }
@@ -512,9 +536,21 @@ impl App {
             _ => false,
         };
         if armed {
-            "💾 Click again to overwrite".to_string()
+            format!("Click again to overwrite .{ext}!")
         } else {
-            format!("💾 Save .{ext}")
+            format!("Save .{ext}")
+        }
+    }
+
+    /// Why the Transcribe button is unavailable, shown as a hover hint
+    /// so a greyed-out button never leaves the user guessing (Spec 3).
+    fn disabled_reason(&self) -> &'static str {
+        if self.is_busy() {
+            "Please wait for the current task to finish."
+        } else if !self.ready_ok() {
+            "One or more pieces are missing — use the download button above to fix this."
+        } else {
+            "Choose a file in Step 1 first."
         }
     }
 }
@@ -594,255 +630,385 @@ impl eframe::App for App {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             let busy = self.is_busy();
-            ui.heading("Cohere Transcribe — video to text (local)");
-            if self.mock_mode {
-                ui.label("⚠ Mock mode (COHERE_TRANSCRIBE_MOCK=1): no real transcription.");
-            }
-            ui.add_space(6.0);
-
-            // --- File row ---
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(!busy, egui::Button::new("Browse…"))
-                    .clicked()
-                {
-                    let picked = rfd::FileDialog::new()
-                        .add_filter("Media files", &MEDIA_EXTENSIONS)
-                        .pick_file();
-                    match picked {
-                        Some(p) => {
-                            self.path_text = p.to_string_lossy().to_string();
-                            self.notice = None;
-                        }
-                        None => {
-                            self.notice = Some("No file chosen.".to_string());
-                            self.error = None;
-                        }
-                    }
-                }
-                ui.label("File (or drop it onto this window):");
-            });
-            ui.add_enabled(
-                !busy,
-                egui::TextEdit::singleline(&mut self.path_text)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("/path/to/video.mp4"),
-            );
-            ui.add_space(6.0);
-
-            // --- Options row (disabled while busy, Spec 2 AC9) ---
-            ui.add_enabled_ui(!busy, |ui| {
-                ui.horizontal(|ui| {
-                    let mut model_changed = false;
-                    egui::ComboBox::from_label("Model")
-                        .selected_text(self.model.label())
-                        .show_ui(ui, |ui| {
-                            model_changed |= ui
-                                .selectable_value(
-                                    &mut self.model,
-                                    ModelSize::Nano,
-                                    ModelSize::Nano.label(),
-                                )
-                                .changed();
-                            model_changed |= ui
-                                .selectable_value(
-                                    &mut self.model,
-                                    ModelSize::Full,
-                                    ModelSize::Full.label(),
-                                )
-                                .changed();
-                        });
-                    if model_changed {
-                        self.refresh_ready();
-                    }
-
-                    egui::ComboBox::from_label("Language")
-                        .selected_text(if self.lang_code == "auto" {
-                            "Auto-detect".to_string()
-                        } else {
-                            self.lang_code.clone()
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut self.lang_code,
-                                "auto".to_string(),
-                                "Auto-detect",
-                            );
-                            for code in Language::SUPPORTED {
-                                ui.selectable_value(&mut self.lang_code, code.to_string(), code);
-                            }
-                        });
-
-                    egui::ComboBox::from_label("Mode")
-                        .selected_text(match self.mode {
-                            TranscriptMode::Verbatim => "Verbatim",
-                            TranscriptMode::Clean => "Clean",
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut self.mode,
-                                TranscriptMode::Verbatim,
-                                "Verbatim",
-                            );
-                            ui.selectable_value(&mut self.mode, TranscriptMode::Clean, "Clean");
-                        });
-
-                    let wt_enabled = self.capabilities.word_timestamps;
-                    let wt = ui.add_enabled(
-                        wt_enabled,
-                        egui::Checkbox::new(&mut self.word_timestamps, "Word timestamps"),
+            // The whole page scrolls as one: at the minimum window
+            // height every step stays reachable (Spec 3 fix batch).
+            egui::ScrollArea::vertical()
+                .id_salt("main")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    // --- Header: say what this is in one friendly sentence ---
+                    ui.label(
+                        egui::RichText::new("Turn a recording into text")
+                            .text_style(egui::TextStyle::Heading)
+                            .color(INK),
                     );
-                    if !wt_enabled {
-                        wt.on_hover_text(
-                            "This backend does not report word timestamps; \
-                             subtitle files fall back to plain-text cues.",
+                    ui.colored_label(
+                        MUTED,
+                        "Works entirely on your computer — nothing is uploaded.",
+                    );
+                    if self.mock_mode {
+                        ui.colored_label(
+                            AMBER_DARK,
+                            "Mock mode is on (COHERE_TRANSCRIBE_MOCK=1): results are fake, \
+                     no real transcription happens.",
                         );
                     }
-                });
-            });
-            ui.colored_label(
-                MUTED,
-                format!(
-                    "{} model: {}",
-                    self.model.dir_name(),
-                    model_cost_text(self.model)
-                ),
-            );
+                    ui.add_space(8.0);
 
-            // --- Readiness / errors ---
-            if self.ready_pending() {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Checking readiness…");
-                });
-            } else if let Some((_, Err(e))) = &self.ready {
-                ui.add_space(4.0);
-                ui.colored_label(
-                    ERROR_TEXT,
-                    format!(
-                        "Not ready: {e}. Cache: {}",
-                        self.store.cache_root().display()
-                    ),
-                );
-                // Repair is also offered for a corrupt installed
-                // binary that fails its probe (Spec 2 AC4): ensure_binary
-                // reinstalls transactionally when the probe fails.
-                let downloadable = matches!(
-                    e,
-                    TranscribeError::BackendNotFound { .. }
-                        | TranscribeError::ModelMissing { .. }
-                        | TranscribeError::BackendFailed { .. }
-                );
-                if downloadable && !self.mock_mode {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(
-                                !busy,
-                                egui::Button::new(format!(
-                                    "⬇ Download missing pieces ({} model, {})",
+                    // --- Step 1: choose the file ---
+                    ui.label(step_title("Step 1 · Choose a video or audio file"));
+                    ui.add_space(4.0);
+                    card_frame().show(ui, |ui| {
+                        match self.selected_media() {
+                            Some(path) => {
+                                ui.label("Chosen file:");
+                                ui.add(
+                                    egui::Label::new(path.display().to_string()).selectable(true),
+                                );
+                                ui.add_space(6.0);
+                                if ui
+                                    .add_enabled(
+                                        !busy,
+                                        egui::Button::new("Choose a different file…"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.browse_for_file();
+                                }
+                            }
+                            None => {
+                                ui.label("Drop a file anywhere in this window, or choose one:");
+                                ui.add_space(6.0);
+                                if ui
+                                    .add_enabled(!busy, egui::Button::new("Choose file…"))
+                                    .clicked()
+                                {
+                                    self.browse_for_file();
+                                }
+                            }
+                        }
+                        ui.add_space(8.0);
+                        ui.add_enabled(
+                            !busy,
+                            egui::TextEdit::singleline(&mut self.path_text)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Type or paste a file path, e.g. /path/to/video.mp4"),
+                        );
+                    });
+                    ui.add_space(8.0);
+
+                    // --- Step 2: settings (defaults are fine for most) ---
+                    ui.label(step_title("Step 2 · Settings"));
+                    ui.colored_label(MUTED, "The defaults work well for most recordings.");
+                    ui.add_space(4.0);
+                    card_frame().show(ui, |ui| {
+                        // Force the card to the full content width so all three
+                        // step cards share the same edges.
+                        ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
+                        ui.add_enabled_ui(!busy, |ui| {
+                            let mut model_changed = false;
+                            ui.horizontal(|ui| {
+                                ui.allocate_ui(egui::vec2(118.0, 24.0), |ui| {
+                                    ui.label("Model");
+                                });
+                                egui::ComboBox::from_id_salt("model")
+                                    .selected_text(self.model.label())
+                                    .show_ui(ui, |ui| {
+                                        model_changed |= ui
+                                            .selectable_value(
+                                                &mut self.model,
+                                                ModelSize::Nano,
+                                                ModelSize::Nano.label(),
+                                            )
+                                            .changed();
+                                        model_changed |= ui
+                                            .selectable_value(
+                                                &mut self.model,
+                                                ModelSize::Full,
+                                                ModelSize::Full.label(),
+                                            )
+                                            .changed();
+                                    });
+                            });
+                            if model_changed {
+                                self.refresh_ready();
+                            }
+
+                            ui.horizontal(|ui| {
+                                ui.allocate_ui(egui::vec2(118.0, 24.0), |ui| {
+                                    ui.label("Language");
+                                });
+                                egui::ComboBox::from_id_salt("language")
+                                    .selected_text(if self.lang_code == "auto" {
+                                        "Auto-detect".to_string()
+                                    } else {
+                                        self.lang_code.clone()
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut self.lang_code,
+                                            "auto".to_string(),
+                                            "Auto-detect",
+                                        );
+                                        for code in Language::SUPPORTED {
+                                            ui.selectable_value(
+                                                &mut self.lang_code,
+                                                code.to_string(),
+                                                code,
+                                            );
+                                        }
+                                    });
+                            });
+
+                            ui.horizontal(|ui| {
+                                ui.allocate_ui(egui::vec2(118.0, 24.0), |ui| {
+                                    ui.label("Transcript style");
+                                });
+                                egui::ComboBox::from_id_salt("mode")
+                                    .selected_text(match self.mode {
+                                        TranscriptMode::Verbatim => "Verbatim (exact words)",
+                                        TranscriptMode::Clean => "Clean (tidier sentences)",
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut self.mode,
+                                            TranscriptMode::Verbatim,
+                                            "Verbatim (exact words)",
+                                        );
+                                        ui.selectable_value(
+                                            &mut self.mode,
+                                            TranscriptMode::Clean,
+                                            "Clean (tidier sentences)",
+                                        );
+                                    });
+                            });
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_enabled_ui(!busy, |ui| {
+                                let wt_enabled = self.capabilities.word_timestamps;
+                                let wt = ui.add_enabled(
+                                    wt_enabled,
+                                    egui::Checkbox::new(
+                                        &mut self.word_timestamps,
+                                        "Include word timestamps (for subtitles)",
+                                    ),
+                                );
+                                if !wt_enabled {
+                                    wt.on_hover_text(
+                                        "This backend does not report word timestamps; \
+                             subtitle files fall back to plain-text cues.",
+                                    );
+                                }
+                            });
+                            ui.colored_label(
+                                MUTED,
+                                format!(
+                                    "{} model · {}",
                                     self.model.dir_name(),
                                     model_cost_text(self.model)
-                                )),
-                            )
-                            .clicked()
-                        {
-                            self.start_download();
+                                ),
+                            );
+                        });
+                    });
+                    ui.add_space(8.0);
+
+                    // --- Step 3: transcribe (readiness lives here now) ---
+                    ui.label(step_title("Step 3 · Transcribe"));
+                    ui.add_space(4.0);
+                    card_frame().show(ui, |ui| {
+                        if self.ready_pending() {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Checking that everything is ready…");
+                            });
+                        } else if let Some((_, Err(e))) = &self.ready {
+                            ui.colored_label(
+                                ERROR_TEXT,
+                                format!(
+                                    "Not ready yet: {e}. Downloaded files live in {}",
+                                    self.store.cache_root().display()
+                                ),
+                            );
+                            // Repair is also offered for a corrupt installed
+                            // binary that fails its probe (Spec 2 AC4): ensure_binary
+                            // reinstalls transactionally when the probe fails.
+                            let downloadable = matches!(
+                                e,
+                                TranscribeError::BackendNotFound { .. }
+                                    | TranscribeError::ModelMissing { .. }
+                                    | TranscribeError::BackendFailed { .. }
+                            );
+                            if downloadable && !self.mock_mode {
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .add_enabled(
+                                            !busy,
+                                            egui::Button::new(format!(
+                                                "Download the missing pieces ({} model, {})",
+                                                self.model.dir_name(),
+                                                model_cost_text(self.model)
+                                            )),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.start_download();
+                                    }
+                                    if self.is_downloading()
+                                        && ui.button("Cancel download").clicked()
+                                    {
+                                        if let Some(c) = &self.dl_cancel {
+                                            c.cancel();
+                                        }
+                                    }
+                                });
+                            }
                         }
-                        if self.is_downloading() && ui.button("■ Cancel download").clicked() {
-                            if let Some(c) = &self.dl_cancel {
-                                c.cancel();
+                        // Exactly one banner at a time (Spec 2 AC9): error wins.
+                        if let Some(err) = &self.error {
+                            ui.colored_label(ERROR_TEXT, err);
+                        } else if let Some(note) = &self.notice {
+                            ui.colored_label(OK_TEXT, note);
+                        }
+
+                        ui.add_space(8.0);
+                        if self.is_downloading() {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Downloading… progress shows in Details below.");
+                                if ui.button("Cancel download").clicked() {
+                                    if let Some(c) = &self.dl_cancel {
+                                        c.cancel();
+                                    }
+                                }
+                            });
+                        } else if let RunState::Running { stage, .. } = &self.state {
+                            let label = stage.as_ref().map(stage_label).unwrap_or_default();
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(label);
+                                if ui.button("Cancel").clicked() {
+                                    self.cancel_job();
+                                }
+                            });
+                        } else {
+                            let can_start =
+                                !busy && self.ready_ok() && self.selected_media().is_some();
+                            let button = if can_start {
+                                egui::Button::new(
+                                    egui::RichText::new("Transcribe").color(egui::Color32::WHITE),
+                                )
+                                .fill(AMBER)
+                                .min_size(egui::vec2(ui.available_width(), 42.0))
+                            } else {
+                                egui::Button::new("Transcribe")
+                                    .min_size(egui::vec2(ui.available_width(), 42.0))
+                            };
+                            let resp = ui.add_enabled(can_start, button);
+                            if resp.clicked() {
+                                self.start_job();
+                            }
+                            if !can_start {
+                                resp.on_hover_text(self.disabled_reason());
                             }
                         }
                     });
-                }
-            }
-            // Exactly one banner at a time (Spec 2 AC9): error wins.
-            if let Some(err) = &self.error {
-                ui.colored_label(ERROR_TEXT, err);
-            } else if let Some(note) = &self.notice {
-                ui.colored_label(OK_TEXT, note);
-            }
 
-            ui.add_space(6.0);
-
-            // --- Action row ---
-            ui.horizontal(|ui| {
-                if self.is_busy() {
-                    ui.spinner();
-                }
-                let can_start = !busy && self.ready_ok() && self.selected_media().is_some();
-                if ui
-                    .add_enabled(can_start, egui::Button::new("▶ Transcribe"))
-                    .clicked()
-                {
-                    self.start_job();
-                }
-                if ui
-                    .add_enabled(self.is_running(), egui::Button::new("■ Cancel"))
-                    .clicked()
-                {
-                    self.cancel_job();
-                }
-                let can_save = !self.is_running() && self.completed.is_some();
-                for ext in ["txt", "srt", "vtt"] {
-                    if ui
-                        .add_enabled(can_save, egui::Button::new(self.save_label(ext)))
-                        .clicked()
-                    {
-                        self.save_completed(ext);
-                    }
-                }
-                if let RunState::Running { stage, .. } = &self.state {
-                    ui.label(stage.as_ref().map(stage_label).unwrap_or_default());
-                }
-            });
-
-            ui.add_space(6.0);
-
-            // --- Transcript ---
-            ui.horizontal(|ui| {
-                ui.label("Transcript:");
-                if self.completed.is_some() && ui.button("Copy").clicked() {
-                    let text = self
-                        .completed
-                        .as_ref()
-                        .map(|c| c.transcript.text.clone())
-                        .unwrap_or_default();
-                    ui.ctx().copy_text(text);
-                    self.notice = Some("Transcript copied to clipboard.".to_string());
-                    self.error = None;
-                }
-            });
-            egui::ScrollArea::vertical()
-                .id_salt("transcript")
-                .max_height(220.0)
-                .show(ui, |ui| {
-                    match &self.completed {
-                        Some(done) => {
-                            // Honestly read-only: selectable text, no fake editor.
-                            ui.add(egui::Label::new(&done.transcript.text).selectable(true));
-                        }
-                        None => {
-                            ui.label("(nothing transcribed yet)");
+                    // --- Result card (only once there is something to show) ---
+                    if self.completed.is_some() {
+                        ui.add_space(8.0);
+                        ui.label(step_title("Your transcript"));
+                        ui.add_space(4.0);
+                        let result_resp = card_frame().show(ui, |ui| {
+                            if let Some(done) = &self.completed {
+                                ui.colored_label(
+                                    MUTED,
+                                    format!("Transcribed from {}", done.source.display()),
+                                );
+                            }
+                            egui::ScrollArea::vertical()
+                                .id_salt("transcript")
+                                .max_height(160.0)
+                                .show(ui, |ui| {
+                                    if let Some(done) = &self.completed {
+                                        // Honestly read-only: selectable text, no fake editor.
+                                        ui.add(
+                                            egui::Label::new(&done.transcript.text)
+                                                .selectable(true),
+                                        );
+                                    }
+                                });
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("Copy text").clicked() {
+                                    let text = self
+                                        .completed
+                                        .as_ref()
+                                        .map(|c| c.transcript.text.clone())
+                                        .unwrap_or_default();
+                                    ui.ctx().copy_text(text);
+                                    self.notice =
+                                        Some("Transcript copied to clipboard.".to_string());
+                                    self.error = None;
+                                }
+                                ui.label("Save as:");
+                                let can_save = !self.is_running() && self.completed.is_some();
+                                for ext in ["txt", "srt", "vtt"] {
+                                    if ui
+                                        .add_enabled(
+                                            can_save,
+                                            egui::Button::new(self.save_label(ext)),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.save_completed(ext);
+                                    }
+                                }
+                            });
+                        });
+                        if self.result_just_shown {
+                            result_resp.response.scroll_to_me(Some(egui::Align::Center));
+                            self.result_just_shown = false;
                         }
                     }
-                });
 
-            ui.add_space(4.0);
-
-            // --- Log (sticks to bottom, Spec 2 AC9) ---
-            ui.label("Log:");
-            egui::ScrollArea::vertical()
-                .id_salt("log")
-                .max_height(140.0)
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    for line in &self.logs {
-                        ui.label(line);
-                    }
+                    // --- Details: the activity log, tucked away by default ---
+                    ui.add_space(8.0);
+                    egui::CollapsingHeader::new("Details and activity log")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            ui.colored_label(
+                                MUTED,
+                                "Download progress and technical messages appear here.",
+                            );
+                            egui::ScrollArea::vertical()
+                                .id_salt("log")
+                                .max_height(100.0)
+                                .stick_to_bottom(true)
+                                .show(ui, |ui| {
+                                    for line in &self.logs {
+                                        ui.label(line);
+                                    }
+                                });
+                        });
                 });
         });
     }
+}
+
+/// A white card with a soft sand border — the building block for the
+/// three guided steps and the result area (Spec 3).
+fn card_frame() -> egui::Frame {
+    egui::Frame::group(&egui::Style::default())
+        .fill(CARD)
+        .stroke(egui::Stroke::new(1.0_f32, BORDER))
+        .rounding(egui::Rounding::same(12.0))
+        .inner_margin(egui::Margin::same(10.0))
+}
+
+/// A step heading ("Step 1 · …") in the body ink.
+fn step_title(text: &str) -> egui::RichText {
+    egui::RichText::new(text).size(16.0).color(INK)
 }
 
 fn stage_label(stage: &Stage) -> String {

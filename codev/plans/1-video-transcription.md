@@ -40,7 +40,9 @@ Decisions pinned here (spec left them open):
 ## Phase Breakdown
 
 ### Phase 1: Probe upstream binary + core seam & store
-**Dependencies**: None. **Status**: pending
+**Dependencies**: None. **Status**: completed
+
+> Probe evidence (2026-12-10): zip v2.0.0 SHA-256 `6b42ca38…89248927` (125.7 MB) → `transcribe` v2.0.0, RUNPATH `$ORIGIN/libtorch/lib` (flatten zip contents into cache `bin/` works). Nano model (869.8 MB safetensors) + ffmpeg extraction of upstream fixture `sample2.wav` (24 kHz→16 kHz mono) → stdout exactly `The quick brown fox jumps over the lazy dog.` (exit 0, ~2.1 s wall). Also passes from another cwd and with a space in the path. No `LD_LIBRARY_PATH` needed.
 
 #### Objectives
 De-risk the one unknown (does the pinned prebuilt binary actually run here and match the documented CLI contract?) and land the backend-neutral core with tests — before any GUI code (GLM consultation gate).

@@ -15,3 +15,7 @@ dist/
 .DS_Store
 *.swp
 *.swo
+
+# Rust / runtime artifacts
+target/
+.cache-cohere-transcribe-desktop/

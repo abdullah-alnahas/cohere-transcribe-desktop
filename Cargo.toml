@@ -1,0 +1,12 @@
+[package]
+name = "cohere-transcribe-desktop"
+version = "0.1.0"
+edition = "2021"
+description = "Simple local desktop app: pick a video, transcribe it with Cohere Transcribe 2.0 (Nano default / Full selectable)."
+license = "Apache-2.0"
+
+[dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"

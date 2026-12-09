@@ -661,170 +661,196 @@ impl eframe::App for App {
                         }
                         ui.add_space(8.0);
 
-                        // --- Step 1: choose the file ---
-                        ui.label(step_title("Step 1 · Choose a video or audio file"));
+                        // --- Step 1: choose the file (hero) ---
+                        ui.label(step_title("1 · Choose a file"));
                         ui.add_space(4.0);
                         card_frame().show(ui, |ui| {
+                            ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
                             match self.selected_media() {
                                 Some(path) => {
-                                    ui.label("Chosen file:");
-                                    ui.add(
-                                        egui::Label::new(path.display().to_string())
-                                            .selectable(true),
-                                    );
-                                    ui.add_space(6.0);
-                                    if ui
-                                        .add_enabled(
-                                            !busy,
-                                            egui::Button::new("Choose a different file…"),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.browse_for_file();
-                                    }
+                                    let name = path
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_else(|| path.display().to_string());
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(name).size(18.0).color(INK),
+                                            );
+                                            ui.colored_label(MUTED, path.display().to_string());
+                                        });
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .add_enabled(
+                                                        !busy,
+                                                        egui::Button::new("Change…"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.browse_for_file();
+                                                }
+                                            },
+                                        );
+                                    });
                                 }
                                 None => {
-                                    ui.label("Drop a file anywhere in this window, or choose one:");
-                                    ui.add_space(6.0);
-                                    if ui
-                                        .add_enabled(!busy, egui::Button::new("Choose file…"))
-                                        .clicked()
-                                    {
-                                        self.browse_for_file();
-                                    }
+                                    ui.vertical_centered(|ui| {
+                                        ui.add_space(10.0);
+                                        ui.label(
+                                            egui::RichText::new("Drop a video or audio file here")
+                                                .size(18.0)
+                                                .color(INK),
+                                        );
+                                        ui.add_space(2.0);
+                                        ui.colored_label(MUTED, "or");
+                                        ui.add_space(6.0);
+                                        if ui
+                                            .add_enabled(!busy, egui::Button::new("Choose a file…"))
+                                            .clicked()
+                                        {
+                                            self.browse_for_file();
+                                        }
+                                        ui.add_space(10.0);
+                                    });
                                 }
                             }
-                            ui.add_space(8.0);
+                            ui.add_space(10.0);
+                            ui.colored_label(MUTED, "Or type or paste a path:");
                             ui.add_enabled(
                                 !busy,
                                 egui::TextEdit::singleline(&mut self.path_text)
                                     .desired_width(f32::INFINITY)
-                                    .hint_text(
-                                        "Type or paste a file path, e.g. /path/to/video.mp4",
-                                    ),
+                                    .hint_text("/path/to/video.mp4"),
                             );
                         });
-                        ui.add_space(8.0);
+                        ui.add_space(10.0);
 
-                        // --- Step 2: settings (defaults are fine for most) ---
-                        ui.label(step_title("Step 2 · Settings"));
-                        ui.colored_label(MUTED, "The defaults work well for most recordings.");
-                        ui.add_space(4.0);
-                        card_frame().show(ui, |ui| {
-                            // Force the card to the full content width so all three
-                            // step cards share the same edges.
-                            ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
-                            ui.add_enabled_ui(!busy, |ui| {
-                                let mut model_changed = false;
-                                ui.horizontal(|ui| {
-                                    ui.allocate_ui(egui::vec2(118.0, 24.0), |ui| {
-                                        ui.label("Model");
-                                    });
-                                    egui::ComboBox::from_id_salt("model")
-                                        .selected_text(self.model.label())
-                                        .show_ui(ui, |ui| {
-                                            model_changed |= ui
-                                                .selectable_value(
-                                                    &mut self.model,
-                                                    ModelSize::Nano,
-                                                    ModelSize::Nano.label(),
-                                                )
-                                                .changed();
-                                            model_changed |= ui
-                                                .selectable_value(
-                                                    &mut self.model,
-                                                    ModelSize::Full,
-                                                    ModelSize::Full.label(),
-                                                )
-                                                .changed();
+                        // --- Options: progressive disclosure; defaults fit most ---
+                        egui::CollapsingHeader::new(step_title("Options"))
+                            .id_salt("options")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                card_frame().show(ui, |ui| {
+                                    ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
+                                    ui.add_enabled_ui(!busy, |ui| {
+                                        let mut model_changed = false;
+                                        ui.horizontal(|ui| {
+                                            ui.allocate_ui(egui::vec2(118.0, 24.0), |ui| {
+                                                ui.label("Model");
+                                            });
+                                            egui::ComboBox::from_id_salt("model")
+                                                .selected_text(self.model.label())
+                                                .show_ui(ui, |ui| {
+                                                    model_changed |= ui
+                                                        .selectable_value(
+                                                            &mut self.model,
+                                                            ModelSize::Nano,
+                                                            ModelSize::Nano.label(),
+                                                        )
+                                                        .changed();
+                                                    model_changed |= ui
+                                                        .selectable_value(
+                                                            &mut self.model,
+                                                            ModelSize::Full,
+                                                            ModelSize::Full.label(),
+                                                        )
+                                                        .changed();
+                                                });
                                         });
-                                });
-                                if model_changed {
-                                    self.refresh_ready();
-                                }
+                                        if model_changed {
+                                            self.refresh_ready();
+                                        }
 
-                                ui.horizontal(|ui| {
-                                    ui.allocate_ui(egui::vec2(118.0, 24.0), |ui| {
-                                        ui.label("Language");
+                                        ui.horizontal(|ui| {
+                                            ui.allocate_ui(egui::vec2(118.0, 24.0), |ui| {
+                                                ui.label("Language");
+                                            });
+                                            egui::ComboBox::from_id_salt("language")
+                                                .selected_text(if self.lang_code == "auto" {
+                                                    "Auto-detect".to_string()
+                                                } else {
+                                                    self.lang_code.clone()
+                                                })
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(
+                                                        &mut self.lang_code,
+                                                        "auto".to_string(),
+                                                        "Auto-detect",
+                                                    );
+                                                    for code in Language::SUPPORTED {
+                                                        ui.selectable_value(
+                                                            &mut self.lang_code,
+                                                            code.to_string(),
+                                                            code,
+                                                        );
+                                                    }
+                                                });
+                                        });
+
+                                        ui.horizontal(|ui| {
+                                            ui.allocate_ui(egui::vec2(118.0, 24.0), |ui| {
+                                                ui.label("Transcript style");
+                                            });
+                                            egui::ComboBox::from_id_salt("mode")
+                                                .selected_text(match self.mode {
+                                                    TranscriptMode::Verbatim => {
+                                                        "Verbatim (exact words)"
+                                                    }
+                                                    TranscriptMode::Clean => {
+                                                        "Clean (tidier sentences)"
+                                                    }
+                                                })
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(
+                                                        &mut self.mode,
+                                                        TranscriptMode::Verbatim,
+                                                        "Verbatim (exact words)",
+                                                    );
+                                                    ui.selectable_value(
+                                                        &mut self.mode,
+                                                        TranscriptMode::Clean,
+                                                        "Clean (tidier sentences)",
+                                                    );
+                                                });
+                                        });
                                     });
-                                    egui::ComboBox::from_id_salt("language")
-                                        .selected_text(if self.lang_code == "auto" {
-                                            "Auto-detect".to_string()
-                                        } else {
-                                            self.lang_code.clone()
-                                        })
-                                        .show_ui(ui, |ui| {
-                                            ui.selectable_value(
-                                                &mut self.lang_code,
-                                                "auto".to_string(),
-                                                "Auto-detect",
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.add_enabled_ui(!busy, |ui| {
+                                            let wt_enabled = self.capabilities.word_timestamps;
+                                            let wt = ui.add_enabled(
+                                                wt_enabled,
+                                                egui::Checkbox::new(
+                                                    &mut self.word_timestamps,
+                                                    "Include word timestamps (for subtitles)",
+                                                ),
                                             );
-                                            for code in Language::SUPPORTED {
-                                                ui.selectable_value(
-                                                    &mut self.lang_code,
-                                                    code.to_string(),
-                                                    code,
+                                            if !wt_enabled {
+                                                wt.on_hover_text(
+                                                    "This backend does not report word timestamps; \
+                                                     subtitle files fall back to plain-text cues.",
                                                 );
                                             }
                                         });
-                                });
-
-                                ui.horizontal(|ui| {
-                                    ui.allocate_ui(egui::vec2(118.0, 24.0), |ui| {
-                                        ui.label("Transcript style");
-                                    });
-                                    egui::ComboBox::from_id_salt("mode")
-                                        .selected_text(match self.mode {
-                                            TranscriptMode::Verbatim => "Verbatim (exact words)",
-                                            TranscriptMode::Clean => "Clean (tidier sentences)",
-                                        })
-                                        .show_ui(ui, |ui| {
-                                            ui.selectable_value(
-                                                &mut self.mode,
-                                                TranscriptMode::Verbatim,
-                                                "Verbatim (exact words)",
-                                            );
-                                            ui.selectable_value(
-                                                &mut self.mode,
-                                                TranscriptMode::Clean,
-                                                "Clean (tidier sentences)",
-                                            );
-                                        });
-                                });
-                            });
-                            ui.horizontal_wrapped(|ui| {
-                                ui.add_enabled_ui(!busy, |ui| {
-                                    let wt_enabled = self.capabilities.word_timestamps;
-                                    let wt = ui.add_enabled(
-                                        wt_enabled,
-                                        egui::Checkbox::new(
-                                            &mut self.word_timestamps,
-                                            "Include word timestamps (for subtitles)",
-                                        ),
-                                    );
-                                    if !wt_enabled {
-                                        wt.on_hover_text(
-                                            "This backend does not report word timestamps; \
-                             subtitle files fall back to plain-text cues.",
+                                        ui.colored_label(
+                                            MUTED,
+                                            format!(
+                                                "{} model · {}",
+                                                self.model.dir_name(),
+                                                model_cost_text(self.model)
+                                            ),
                                         );
-                                    }
+                                    });
                                 });
-                                ui.colored_label(
-                                    MUTED,
-                                    format!(
-                                        "{} model · {}",
-                                        self.model.dir_name(),
-                                        model_cost_text(self.model)
-                                    ),
-                                );
                             });
-                        });
-                        ui.add_space(8.0);
+                        ui.add_space(10.0);
 
-                        // --- Step 3: transcribe (readiness lives here now) ---
-                        ui.label(step_title("Step 3 · Transcribe"));
+                        // --- Step 2: transcribe ---
+                        ui.label(step_title("2 · Transcribe to text"));
                         ui.add_space(4.0);
                         card_frame().show(ui, |ui| {
+                            ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
                             if self.ready_pending() {
                                 ui.horizontal(|ui| {
                                     ui.spinner();
@@ -839,8 +865,7 @@ impl eframe::App for App {
                                     ),
                                 );
                                 // Repair is also offered for a corrupt installed
-                                // binary that fails its probe (Spec 2 AC4): ensure_binary
-                                // reinstalls transactionally when the probe fails.
+                                // binary that fails its probe (Spec 2 AC4).
                                 let downloadable = matches!(
                                     e,
                                     TranscribeError::BackendNotFound { .. }
@@ -872,8 +897,10 @@ impl eframe::App for App {
                                         }
                                     });
                                 }
+                            } else if self.ready_ok() {
+                                ui.colored_label(MUTED, "Ready to transcribe.");
                             }
-                            // Exactly one banner at a time (Spec 2 AC9): error wins.
+                            // Exactly one banner at a time: error wins.
                             if let Some(err) = &self.error {
                                 ui.colored_label(ERROR_TEXT, err);
                             } else if let Some(note) = &self.notice {
@@ -905,14 +932,14 @@ impl eframe::App for App {
                                     !busy && self.ready_ok() && self.selected_media().is_some();
                                 let button = if can_start {
                                     egui::Button::new(
-                                        egui::RichText::new("Transcribe")
+                                        egui::RichText::new("Transcribe to text")
                                             .color(egui::Color32::WHITE),
                                     )
                                     .fill(AMBER)
-                                    .min_size(egui::vec2(ui.available_width(), 42.0))
+                                    .min_size(egui::vec2(ui.available_width(), 44.0))
                                 } else {
-                                    egui::Button::new("Transcribe")
-                                        .min_size(egui::vec2(ui.available_width(), 42.0))
+                                    egui::Button::new("Transcribe to text")
+                                        .min_size(egui::vec2(ui.available_width(), 44.0))
                                 };
                                 let resp = ui.add_enabled(can_start, button);
                                 if resp.clicked() {
@@ -926,8 +953,8 @@ impl eframe::App for App {
 
                         // --- Result card (only once there is something to show) ---
                         if self.completed.is_some() {
-                            ui.add_space(8.0);
-                            ui.label(step_title("Your transcript"));
+                            ui.add_space(10.0);
+                            ui.label(step_title("Your transcript is ready"));
                             ui.add_space(4.0);
                             let result_resp = card_frame().show(ui, |ui| {
                                 if let Some(done) = &self.completed {
@@ -983,7 +1010,7 @@ impl eframe::App for App {
                         }
 
                         // --- Details: the activity log, tucked away by default ---
-                        ui.add_space(8.0);
+                        ui.add_space(10.0);
                         egui::CollapsingHeader::new("Details and activity log")
                             .default_open(false)
                             .show(ui, |ui| {

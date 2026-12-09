@@ -2,8 +2,8 @@
 
 ```json
 [
-  {"phase": 1, "name": "type-and-status", "status": "pending"},
-  {"phase": 2, "name": "hero-layout", "status": "pending"},
+  {"phase": 1, "name": "type-and-status", "status": "completed"},
+  {"phase": 2, "name": "hero-layout", "status": "completed"},
   {"phase": 3, "name": "verify-review", "status": "pending"}
 ]
 ```

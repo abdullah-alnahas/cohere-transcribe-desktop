@@ -12,7 +12,7 @@
 - ffmpeg extraction (16kHz mono WAV, tempdir per job) lives OUTSIDE `Transcriber` and is preflighted (path resolution + timed `--version` probe) like the binary. The upstream binary decodes audio only, never video.
 - Subprocess discipline (`childproc.rs`): fixed argv (no shell), separate stdout/stderr drain threads, bounded stderr ring (500 lines), timed `probe_ok` for preflights, cancel kills the whole Unix process group (direct child elsewhere) and reaps; ETXTBSY spawn retry with per-OS errno (26 Unix / 32 Windows).
 - No fake % progress for transcription (stages/logs only); downloads report real Content-Length percentages with timed reads. Unsupported capabilities return typed `Unsupported`; word timestamps are supported by the CLI backend (parsed from `--word-timestamps`) and rendered to SRT/VTT in `render.rs`.
-- GUI is behind the default `gui` Cargo feature (eframe/rfd optional; bin requires it) — `cargo build --lib --no-default-features` builds headless. Save always targets the completed job's own source file, with overwrite confirmation.
+- GUI is behind the default `gui` Cargo feature (eframe/rfd optional; bin requires it) — `cargo build --lib --no-default-features` builds headless. Save always targets the completed job's own source file, with overwrite confirmation. View (Spec 3): warm theme tokens + `apply_theme` in `app.rs` (contrast-tested), guided 3-step cards inside a main `ScrollArea`, result auto-scroll via `scroll_to_me`, drag-hover tint via `hovered_files`; window 780×700.
 
 ## Map of arch.md (consult when…)
 - Component map — locating any piece of code.

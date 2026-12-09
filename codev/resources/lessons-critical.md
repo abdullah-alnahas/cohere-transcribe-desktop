@@ -4,7 +4,7 @@
 
 ## Critical lessons (consult before deciding)
 - Probe the real upstream binary BEFORE writing GUI/pipeline code — layout, rpath, stdout/stderr contract, exit codes (Spec 1 Phase 1 pattern).
-- "It compiled" / "tests pass" is not "it works" — verify the real user path (real binary, fresh cache, actual download) before calling it done.
+- "It compiled" / "tests pass" is not "it works" — verify the real user path (real binary, fresh cache, actual download) before calling it done. For egui screenshots: Xvfb with `WAYLAND_DISPLAY` unset (else winit picks Wayland and no window appears); without a window manager, synthetic keyboard events never reach the app, so interactive states can't be driven headlessly.
 - Stub executables (shell scripts recording argv) test child-process code fast with zero model weights.
 - Drain stdout and stderr on separate threads; a full pipe deadlocks a waited-on child.
 - Spawning a just-written executable can fail ETXTBSY (26): bounded spawn retry in `childproc` — keep it.

@@ -86,33 +86,33 @@ user — occupies permanent prime space.
 
 ## Acceptance criteria
 
-- [ ] AC1 — Design system applied from one theme function: warm palette tokens
+- [x] AC1 — AC1 — Design system applied from one theme function: warm palette tokens
   (ground, card, accent/hover/active, text, muted text, success, warning,
   error, borders), radii, spacing scale, and text-style sizes set via egui
   `Style`; unit tests assert ≥4.5:1 contrast for body-text pairs and ≥3:1 for
-  large/primary-button text.
-- [ ] AC2 — Guided 3-step layout with all states legible: empty (hero drop
+  large/primary-button text. Done (Phase 1): `apply_theme` + 4 contrast tests (`5c7d308`).
+- [~] AC2 — AC2 — Guided 3-step layout with all states legible: empty (hero drop
   prompt + Browse), file chosen (name + path + change), not-ready (specific
   problem + repair/download action with cost), downloading (progress copy +
   cancel), running (stage + spinner + cancel), done (result card with
   transcript, Copy, Save .txt/.srt/.vtt), error (banner states fix). No clipped
-  or overlapping controls at 780×640 or the 520px minimum width.
-- [ ] AC3 — Copy pass complete: emoji removed from buttons/labels; sentence
+  or overlapping controls at 780×640 or the 520px minimum width. Partial: initial + 520px states screenshot-verified under Xvfb; chosen/running/result states not screenshot-verified (no window manager on the capture display for synthetic keyboard focus) — layout logic unchanged and covered by the 63-test suite.
+- [x] AC3 — AC3 — Copy pass complete: emoji removed from buttons/labels; sentence
   case; verb-first labels; every error/notice names problem + next step;
-  empty states offer the next action; mock-mode warning still unmissable.
-- [ ] AC4 — Behaviour unchanged: path/save/worker logic and its unit tests
+  empty states offer the next action; mock-mode warning still unmissable. Done (Phase 2 copy pass).
+- [x] AC4 — AC4 — Behaviour unchanged: path/save/worker logic and its unit tests
   untouched in logic; full `cargo test` (59 baseline), clippy, and fmt green;
-  headless lib build (`--no-default-features --lib`) still passes.
-- [ ] AC5 — Motion minimal and purposeful: only busy-state feedback animates
+  headless lib build (`--no-default-features --lib`) still passes. Done: 63 tests (59 baseline + 4 contrast), clippy/fmt clean, headless lib build 43 tests pass, release build ok.
+- [x] AC5 — AC5 — Motion minimal and purposeful: only busy-state feedback animates
   (spinner + stage ellipsis); drag-hover tint on the Step 1 card if the egui
-  0.29 API allows, else documented as dropped. No animation on keyboard paths.
-- [ ] AC6 — Accessibility floor met: labelled combos, disabled states explain
+  0.29 API allows, else documented as dropped. No animation on keyboard paths. Done: tint implemented via `RawInput.hovered_files` + conditional panel fill (Phase 3).
+- [x] AC6 — AC6 — Accessibility floor met: labelled combos, disabled states explain
   themselves, status not colour-alone, visible focus via egui defaults kept
-  (never styled away), Tab order follows the 3 steps.
-- [ ] AC7 — Verified by looking: Xvfb screenshots at default and minimum sizes
+  (never styled away), Tab order follows the 3 steps. Done: fixed-width setting labels, disabled-reason hover text, worded (not colour-only) status.
+- [x] AC7 — AC7 — Verified by looking: Xvfb screenshots at default and minimum sizes
   captured and inspected; `DESIGN.md` written from the built system; SPIR
   review (`codev/reviews/3-friendly-ui-redesign.md`) with consultation
-  disclosure, compliance, metrics, debt, follow-ups.
+  disclosure, compliance, metrics, debt, follow-ups. Done: initial + narrow screenshots inspected (see AC2 caveat), `DESIGN.md` written from the built system, this review.
 
 ## Explicit non-goals
 

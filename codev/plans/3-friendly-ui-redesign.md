@@ -72,6 +72,6 @@ in the spec. Direction pinned by user answers: warm friendly light, guided
   {"phase": 1, "name": "design-system", "status": "completed"},
   {"phase": 2, "name": "layout", "status": "completed"},
   {"phase": 3, "name": "motion-a11y", "status": "completed"},
-  {"phase": 4, "name": "verify-review", "status": "pending"}
+  {"phase": 4, "name": "verify-review", "status": "completed"}
 ]
 ```

@@ -1,6 +1,9 @@
 //! Stub-executable tests for the CLI backend and ffmpeg preparer.
 //! Fake `transcribe`/`ffmpeg` shell scripts record their argv and behave
 //! (success / failure / empty / sleep) — no model weights needed (AC8).
+//! Unix-only: stubs are `/bin/sh` scripts; on Windows this suite is skipped
+//! wholesale so `cargo test` still compiles (Spec 2 AC6).
+#![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

@@ -29,9 +29,54 @@ pub const COMPLETE_SENTINEL: &str = ".complete";
 
 /// Pinned upstream release (verified in the Phase 1 probe, 2026-12-10).
 pub const TRANSCRIBE_RELEASE_TAG: &str = "v2.0.0";
-pub const TRANSCRIBE_ZIP_NAME: &str = "transcribe-linux-x86_64.zip";
-pub const TRANSCRIBE_ZIP_SHA256: &str =
-    "6b42ca3894eeef6a0831e1f767883e66149f9c8370cd5c54ddaf0a1f89248927";
+
+/// One published upstream release asset: zip name + SHA-256 (from the
+/// GitHub release digests, re-verified for linux-x86_64 in the probe).
+#[derive(Clone, Copy, Debug)]
+pub struct ReleaseArtifact {
+    pub zip_name: &'static str,
+    pub sha256: &'static str,
+}
+
+const ARTIFACT_LINUX_X86_64: ReleaseArtifact = ReleaseArtifact {
+    zip_name: "transcribe-linux-x86_64.zip",
+    sha256: "6b42ca3894eeef6a0831e1f767883e66149f9c8370cd5c54ddaf0a1f89248927",
+};
+const ARTIFACT_LINUX_AARCH64: ReleaseArtifact = ReleaseArtifact {
+    zip_name: "transcribe-linux-aarch64.zip",
+    sha256: "dddd5056e8d91dabf21a12e99c5c6c751c41c0944049bff7fb01ed4e8b062a8a",
+};
+const ARTIFACT_MACOS_AARCH64: ReleaseArtifact = ReleaseArtifact {
+    zip_name: "transcribe-macos-aarch64.zip",
+    sha256: "bfdb772a0c3eded878ea22bdd39fe885ea4047cd64e5876300e1f1c95138993d",
+};
+
+/// Artifacts upstream actually publishes for `v2.0.0`. There is no Windows
+/// or Intel-Mac build — those targets fail clearly instead of downloading
+/// a foreign binary (Spec 2 AC6; Windows is blocked upstream, not by us).
+pub fn release_artifact_for(os: &str, arch: &str) -> Option<&'static ReleaseArtifact> {
+    match (os, arch) {
+        ("linux", "x86_64") => Some(&ARTIFACT_LINUX_X86_64),
+        ("linux", "aarch64") => Some(&ARTIFACT_LINUX_AARCH64),
+        ("macos", "aarch64") => Some(&ARTIFACT_MACOS_AARCH64),
+        _ => None,
+    }
+}
+
+pub fn release_artifact() -> Result<&'static ReleaseArtifact, TranscribeError> {
+    release_artifact_for(std::env::consts::OS, std::env::consts::ARCH).ok_or_else(|| {
+        TranscribeError::DownloadFailed {
+            url: format!(
+                "https://github.com/second-state/cohere_transcribe_rs/releases/tag/{TRANSCRIBE_RELEASE_TAG}"
+            ),
+            message: format!(
+                "no transcribe binary published for {}-{} (upstream v2.0.0 ships linux-x86_64, linux-aarch64, macos-aarch64 only)",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ),
+        }
+    })
+}
 
 #[derive(Clone, Debug)]
 pub enum DownloadEvent {
@@ -42,8 +87,11 @@ pub enum DownloadEvent {
 pub type DownloadSink<'a> = &'a mut (dyn FnMut(DownloadEvent) + Send);
 
 pub fn transcribe_zip_url() -> String {
+    let zip_name = release_artifact_for(std::env::consts::OS, std::env::consts::ARCH)
+        .map(|a| a.zip_name)
+        .unwrap_or("transcribe-linux-x86_64.zip");
     format!(
-        "https://github.com/second-state/cohere_transcribe_rs/releases/download/{TRANSCRIBE_RELEASE_TAG}/{TRANSCRIBE_ZIP_NAME}"
+        "https://github.com/second-state/cohere_transcribe_rs/releases/download/{TRANSCRIBE_RELEASE_TAG}/{zip_name}"
     )
 }
 
@@ -132,7 +180,7 @@ fn download_to(
 pub fn rename_replace(src: &Path, dest: &Path) -> Result<(), TranscribeError> {
     match std::fs::rename(src, dest) {
         Ok(()) => Ok(()),
-        Err(e) if dest.exists() => {
+        Err(_) if dest.exists() => {
             let _ = std::fs::remove_file(dest);
             std::fs::rename(src, dest).map_err(TranscribeError::from)
         }
@@ -218,7 +266,10 @@ pub fn ensure_binary(
         // Heal Spec 1 installs that predate the sentinel.
         let sentinel = target_dir.join(COMPLETE_SENTINEL);
         if !sentinel.is_file() {
-            let _ = std::fs::write(&sentinel, TRANSCRIBE_ZIP_SHA256);
+            let stamp = release_artifact_for(std::env::consts::OS, std::env::consts::ARCH)
+                .map(|a| a.sha256)
+                .unwrap_or("manual");
+            let _ = std::fs::write(&sentinel, stamp);
         }
         return Ok(());
     }
@@ -228,28 +279,34 @@ pub fn ensure_binary(
         ));
     }
 
+    // From here on we need a published artifact; fail clearly on platforms
+    // upstream does not build for (no Windows / Intel-Mac binary exists).
+    let artifact = release_artifact()?;
+
     let parent_dir: PathBuf = target_dir
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| store.cache_root().to_path_buf());
     std::fs::create_dir_all(&parent_dir)?;
     let downloads_dir = parent_dir.join("downloads");
-    let zip_path = downloads_dir.join(TRANSCRIBE_ZIP_NAME);
+    let zip_path = downloads_dir.join(artifact.zip_name);
     let url = transcribe_zip_url();
 
-    let zip_ok = zip_path.is_file() && sha256_hex(&zip_path).ok().as_deref() == Some(TRANSCRIBE_ZIP_SHA256);
+    let zip_ok =
+        zip_path.is_file() && sha256_hex(&zip_path).ok().as_deref() == Some(artifact.sha256);
     if !zip_ok {
         emit(DownloadEvent::Log(format!(
             "downloading transcribe {TRANSCRIBE_RELEASE_TAG} from GitHub…"
         )));
         download_to(&url, &zip_path, cancel, emit)?;
         let got = sha256_hex(&zip_path)?;
-        if got != TRANSCRIBE_ZIP_SHA256 {
+        if got != artifact.sha256 {
             let _ = std::fs::remove_file(&zip_path);
             return Err(TranscribeError::DownloadFailed {
                 url,
                 message: format!(
-                    "SHA-256 mismatch (expected {TRANSCRIBE_ZIP_SHA256}, got {got}); refusing to unpack"
+                    "SHA-256 mismatch (expected {}, got {got}); refusing to unpack",
+                    artifact.sha256
                 ),
             });
         }
@@ -275,7 +332,7 @@ pub fn ensure_binary(
                 staging.join(&staged_bin_name).display()
             )));
         }
-        std::fs::write(staging.join(COMPLETE_SENTINEL), TRANSCRIBE_ZIP_SHA256)?;
+        std::fs::write(staging.join(COMPLETE_SENTINEL), artifact.sha256)?;
         Ok(staged_bin_name.into())
     })();
     if let Err(e) = unpack {
@@ -366,6 +423,20 @@ pub fn extract_zip_flatten(zip_path: &Path, target_dir: &Path) -> Result<(), Tra
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        // Reconstruct symlinks (libtorch ships some) on Unix.
+        #[cfg(unix)]
+        if entry.unix_mode().map(|m| m & 0o170000) == Some(0o120000) {
+            use std::io::Read as _;
+            let mut target = String::new();
+            entry.read_to_string(&mut target).map_err(|e| {
+                TranscribeError::Io(format!("reading symlink {}: {e}", enclosed.display()))
+            })?;
+            let _ = std::fs::remove_file(&out_path);
+            std::os::unix::fs::symlink(&target, &out_path).map_err(|e| {
+                TranscribeError::Io(format!("creating symlink {}: {e}", enclosed.display()))
+            })?;
+            continue;
+        }
         let mut out = std::fs::File::create(&out_path)?;
         std::io::copy(&mut entry, &mut out)
             .map_err(|e| TranscribeError::Io(format!("unpacking {}: {e}", enclosed.display())))?;
@@ -453,11 +524,37 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn pinned_urls_are_exact() {
+    fn artifact_table_matches_upstream_v2_0_0_assets() {
+        let linux_x86 = release_artifact_for("linux", "x86_64").unwrap();
+        assert_eq!(linux_x86.zip_name, "transcribe-linux-x86_64.zip");
+        assert_eq!(
+            linux_x86.sha256,
+            "6b42ca3894eeef6a0831e1f767883e66149f9c8370cd5c54ddaf0a1f89248927"
+        );
+        assert_eq!(
+            release_artifact_for("linux", "aarch64").unwrap().sha256,
+            "dddd5056e8d91dabf21a12e99c5c6c751c41c0944049bff7fb01ed4e8b062a8a"
+        );
+        assert_eq!(
+            release_artifact_for("macos", "aarch64").unwrap().zip_name,
+            "transcribe-macos-aarch64.zip"
+        );
+        // No Windows or Intel-Mac builds exist upstream (Spec 2 AC6).
+        assert!(release_artifact_for("windows", "x86_64").is_none());
+        assert!(release_artifact_for("macos", "x86_64").is_none());
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn pinned_zip_url_is_exact_on_linux_x86_64() {
         assert_eq!(
             transcribe_zip_url(),
             "https://github.com/second-state/cohere_transcribe_rs/releases/download/v2.0.0/transcribe-linux-x86_64.zip"
         );
+    }
+
+    #[test]
+    fn pinned_urls_are_exact() {
         assert_eq!(
             model_file_url(ModelSize::Nano, "config.json"),
             "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/5c711e69110b7a9759876fe2e1ad4d831ab7bdc8/config.json"

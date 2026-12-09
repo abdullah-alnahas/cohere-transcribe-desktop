@@ -338,64 +338,6 @@ fn save_decision(dest: &Path, confirmed: bool) -> SaveDecision {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn typed_edit_after_browse_always_wins() {
-        // Browse/drop fill the field; a later edit is the source. Regression:
-        // Spec 1 kept a separate `picked` path that shadowed typed edits.
-        let after_browse = "/videos/picked.mp4";
-        assert_eq!(
-            effective_source(after_browse),
-            Some(PathBuf::from("/videos/picked.mp4"))
-        );
-        let after_edit = "/videos/typed.mp4";
-        assert_eq!(
-            effective_source(after_edit),
-            Some(PathBuf::from("/videos/typed.mp4"))
-        );
-        assert_eq!(effective_source("   "), None);
-        assert_eq!(effective_source("  /a/b.mkv "), Some(PathBuf::from("/a/b.mkv")));
-    }
-
-    #[test]
-    fn save_targets_completed_jobs_own_source() {
-        // Even if the path field now names a different file, dest comes
-        // from the completed job's source.
-        let job_source = PathBuf::from("/media/lecture.mp4");
-        assert_eq!(
-            dest_for(&job_source, "txt"),
-            PathBuf::from("/media/lecture.txt")
-        );
-    }
-
-    #[test]
-    fn existing_output_requires_confirmation() {
-        let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join("out.txt");
-        assert_eq!(save_decision(&dest, false), SaveDecision::Write);
-        std::fs::write(&dest, b"x").unwrap();
-        assert_eq!(save_decision(&dest, false), SaveDecision::NeedsConfirm);
-        assert_eq!(save_decision(&dest, true), SaveDecision::Write);
-    }
-}
-
-impl Default for App {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-fn stage_label(stage: &Stage) -> String {
-    match stage {
-        Stage::ExtractingAudio => "Extracting audio (ffmpeg)…".to_string(),
-        Stage::LoadingModel(model) => format!("Loading model ({})…", model.dir_name()),
-        Stage::Transcribing => "Transcribing…".to_string(),
-        Stage::Done => "Done".to_string(),
-    }
-}
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -639,5 +581,64 @@ impl eframe::App for App {
                     }
                 });
         });
+    }
+}
+
+fn stage_label(stage: &Stage) -> String {
+    match stage {
+        Stage::ExtractingAudio => "Extracting audio (ffmpeg)…".to_string(),
+        Stage::LoadingModel(model) => format!("Loading model ({})…", model.dir_name()),
+        Stage::Transcribing => "Transcribing…".to_string(),
+        Stage::Done => "Done".to_string(),
+    }
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_edit_after_browse_always_wins() {
+        // Browse/drop fill the field; a later edit is the source. Regression:
+        // Spec 1 kept a separate `picked` path that shadowed typed edits.
+        let after_browse = "/videos/picked.mp4";
+        assert_eq!(
+            effective_source(after_browse),
+            Some(PathBuf::from("/videos/picked.mp4"))
+        );
+        let after_edit = "/videos/typed.mp4";
+        assert_eq!(
+            effective_source(after_edit),
+            Some(PathBuf::from("/videos/typed.mp4"))
+        );
+        assert_eq!(effective_source("   "), None);
+        assert_eq!(effective_source("  /a/b.mkv "), Some(PathBuf::from("/a/b.mkv")));
+    }
+
+    #[test]
+    fn save_targets_completed_jobs_own_source() {
+        // Even if the path field now names a different file, dest comes
+        // from the completed job's source.
+        let job_source = PathBuf::from("/media/lecture.mp4");
+        assert_eq!(
+            dest_for(&job_source, "txt"),
+            PathBuf::from("/media/lecture.txt")
+        );
+    }
+
+    #[test]
+    fn existing_output_requires_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("out.txt");
+        assert_eq!(save_decision(&dest, false), SaveDecision::Write);
+        std::fs::write(&dest, b"x").unwrap();
+        assert_eq!(save_decision(&dest, false), SaveDecision::NeedsConfirm);
+        assert_eq!(save_decision(&dest, true), SaveDecision::Write);
     }
 }

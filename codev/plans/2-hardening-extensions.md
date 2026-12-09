@@ -110,7 +110,7 @@ fresh-cache download e2e re-run before the final phase commit.
              "model revision+size+SHA pinning with re-download on mismatch",
              "tests: zip-slip, sha mismatch, corrupt model, ffmpeg failure"],
    "acs": ["AC3", "AC4", "AC5"]},
-  {"phase": 3, "name": "multiplatform", "status": "pending",
+  {"phase": 3, "name": "multiplatform", "status": "completed",
    "scope": ["(os,arch) artifact table with published digests", "EXE_SUFFIX",
              "platform cache dirs (LOCALAPPDATA/Library Caches/XDG)", "CREATE_NO_WINDOW + windows_subsystem",
              "per-OS ETXTBSY", "zip symlink reconstruction", "cfg(unix) stub tests", "rename-over-existing"],

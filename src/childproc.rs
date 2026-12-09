@@ -21,6 +21,12 @@ use std::time::Duration;
 /// forwarded live; only the retained tail is capped (Spec 2 AC3).
 const STDERR_RING_CAP: usize = 500;
 
+/// `errno` for "executable busy" on spawn: ETXTBSY on Unix, ERROR_SHARING_VIOLATION on Windows.
+#[cfg(not(windows))]
+const BUSY_SPAWN_ERRNO: i32 = 26;
+#[cfg(windows)]
+const BUSY_SPAWN_ERRNO: i32 = 32;
+
 /// Kill `child`: on Unix the whole process group (the child was started as
 /// a group leader, so grandchildren ffmpeg/transcribe may spawn die too),
 /// elsewhere just the direct child. Caller reaps with `wait()`.
@@ -66,15 +72,23 @@ pub fn run_process(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    // No console window flash for CLI children on Windows (GUI subsystem app).
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
 
-    // A just-written executable can briefly fail with ETXTBSY (26) —
-    // freshly extracted download, or a stub script in tests. Retry briefly (bounded).
+    // A just-written executable can briefly fail with ETXTBSY (26 on Unix,
+    // sharing violation 32 on Windows) — freshly extracted download, or a
+    // stub script in tests. Retry briefly (bounded).
     let mut child: Child = {
         let mut attempt = 0u32;
         loop {
             match cmd.spawn() {
                 Ok(c) => break c,
-                Err(e) if e.raw_os_error() == Some(26) && attempt < 40 => {
+                Err(e) if e.raw_os_error() == Some(BUSY_SPAWN_ERRNO) && attempt < 40 => {
                     attempt += 1;
                     std::thread::sleep(Duration::from_millis(25));
                 }

@@ -140,19 +140,19 @@ impl ModelStore {
             }
         }
         if let Some(exe_dir) = &self.exe_dir {
-            let beside = exe_dir.join("transcribe");
+            let beside = exe_dir.join(exe_name("transcribe"));
             if beside.exists() {
                 return beside;
             }
         }
-        self.bin_dir().join("transcribe")
+        self.bin_dir().join(exe_name("transcribe"))
     }
 
     /// ffmpeg executable: `$FFMPEG_BIN` override, else `ffmpeg` on PATH.
     pub fn ffmpeg_path(&self) -> PathBuf {
         match std::env::var("FFMPEG_BIN") {
             Ok(v) if !v.is_empty() => PathBuf::from(v),
-            _ => PathBuf::from("ffmpeg"),
+            _ => PathBuf::from(exe_name("ffmpeg")),
         }
     }
 
@@ -201,19 +201,48 @@ impl Default for ModelStore {
     }
 }
 
+/// Executable suffix for this platform (`.exe` on Windows, empty elsewhere).
+pub const EXE_SUFFIX: &str = if cfg!(windows) { ".exe" } else { "" };
+
+/// `stem` with the platform executable suffix (`transcribe.exe` on Windows).
+pub fn exe_name(stem: &str) -> String {
+    format!("{stem}{EXE_SUFFIX}")
+}
+
+fn env_nonempty(name: &str) -> Option<PathBuf> {
+    std::env::var(name).ok().filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// Platform cache base: `$LOCALAPPDATA` (Windows), `~/Library/Caches`
+/// (macOS), `$XDG_CACHE_HOME`/`~/.cache` (Linux), temp dir as last resort
+/// — never a CWD-relative `.cache` (Spec 2 AC6).
+fn platform_cache_base() -> PathBuf {
+    if cfg!(target_os = "windows") {
+        if let Some(v) = env_nonempty("LOCALAPPDATA") {
+            return v;
+        }
+    } else if cfg!(target_os = "macos") {
+        if let Some(h) = env_nonempty("HOME") {
+            return h.join("Library").join("Caches");
+        }
+    } else {
+        if let Some(v) = env_nonempty("XDG_CACHE_HOME") {
+            return v;
+        }
+        if let Some(h) = env_nonempty("HOME") {
+            return h.join(".cache");
+        }
+    }
+    std::env::temp_dir()
+}
+
 fn cache_root_from_env() -> PathBuf {
     if let Ok(v) = std::env::var("COHERE_TRANSCRIBE_CACHE") {
         if !v.is_empty() {
             return PathBuf::from(v);
         }
     }
-    let base = std::env::var("XDG_CACHE_HOME")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var("HOME").ok().filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".cache")))
-        .unwrap_or_else(|| PathBuf::from(".cache"));
-    base.join("cohere-transcribe-desktop")
+    platform_cache_base().join("cohere-transcribe-desktop")
 }
 
 #[cfg(test)]
@@ -244,16 +273,30 @@ mod tests {
     #[test]
     fn binary_falls_back_to_cache_bin() {
         let store = ModelStore::with_root(PathBuf::from("/tmp/cache"));
-        assert_eq!(store.binary_path(), PathBuf::from("/tmp/cache/bin/transcribe"));
+        assert_eq!(
+            store.binary_path(),
+            PathBuf::from("/tmp/cache/bin").join(exe_name("transcribe"))
+        );
     }
 
     #[test]
     fn binary_prefers_beside_exe_when_present() {
         let tmp = tempfile::tempdir().unwrap();
         let exe_dir = tmp.path().join("app");
-        touch(&exe_dir.join("transcribe"));
+        touch(&exe_dir.join(exe_name("transcribe")));
         let store = ModelStore::with_root_and_exe_dir(tmp.path().join("cache"), exe_dir.clone());
-        assert_eq!(store.binary_path(), exe_dir.join("transcribe"));
+        assert_eq!(store.binary_path(), exe_dir.join(exe_name("transcribe")));
+    }
+
+    #[test]
+    fn exe_suffix_matches_platform() {
+        if cfg!(windows) {
+            assert_eq!(EXE_SUFFIX, ".exe");
+            assert_eq!(exe_name("transcribe"), "transcribe.exe");
+        } else {
+            assert_eq!(EXE_SUFFIX, "");
+            assert_eq!(exe_name("transcribe"), "transcribe");
+        }
     }
 
     #[test]

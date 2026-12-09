@@ -134,13 +134,13 @@ fn run_pipeline(
 
 /// Convenience bundle: preparer + transcriber behind `Arc`s.
 #[derive(Clone)]
-pub struct JobRunner {
+pub(crate) struct JobRunner {
     pub preparer: Arc<dyn MediaPreparer>,
     pub transcriber: Arc<dyn Transcriber>,
 }
 
 impl JobRunner {
-    pub fn new(preparer: Arc<dyn MediaPreparer>, transcriber: Arc<dyn Transcriber>) -> Self {
+    pub(crate) fn new(preparer: Arc<dyn MediaPreparer>, transcriber: Arc<dyn Transcriber>) -> Self {
         Self {
             preparer,
             transcriber,

@@ -137,7 +137,8 @@ impl ModelStore {
         }
     }
 
-    pub fn with_root_and_exe_dir(cache_root: PathBuf, exe_dir: PathBuf) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_root_and_exe_dir(cache_root: PathBuf, exe_dir: PathBuf) -> Self {
         Self {
             cache_root,
             exe_dir: Some(exe_dir),
@@ -148,11 +149,11 @@ impl ModelStore {
         &self.cache_root
     }
 
-    pub fn bin_dir(&self) -> PathBuf {
+    pub(crate) fn bin_dir(&self) -> PathBuf {
         self.cache_root.join("bin")
     }
 
-    pub fn models_dir(&self) -> PathBuf {
+    pub(crate) fn models_dir(&self) -> PathBuf {
         self.cache_root.join("models")
     }
 
@@ -204,7 +205,8 @@ impl ModelStore {
             .collect()
     }
 
-    pub fn is_model_complete(&self, size: ModelSize) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_model_complete(&self, size: ModelSize) -> bool {
         self.missing_model_files(size).is_empty()
     }
 

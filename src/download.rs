@@ -54,7 +54,7 @@ const ARTIFACT_MACOS_AARCH64: ReleaseArtifact = ReleaseArtifact {
 /// Artifacts upstream actually publishes for `v2.0.0`. There is no Windows
 /// or Intel-Mac build — those targets fail clearly instead of downloading
 /// a foreign binary (Spec 2 AC6; Windows is blocked upstream, not by us).
-pub fn release_artifact_for(os: &str, arch: &str) -> Option<&'static ReleaseArtifact> {
+pub(crate) fn release_artifact_for(os: &str, arch: &str) -> Option<&'static ReleaseArtifact> {
     match (os, arch) {
         ("linux", "x86_64") => Some(&ARTIFACT_LINUX_X86_64),
         ("linux", "aarch64") => Some(&ARTIFACT_LINUX_AARCH64),
@@ -86,7 +86,7 @@ pub enum DownloadEvent {
 
 pub type DownloadSink<'a> = &'a mut (dyn FnMut(DownloadEvent) + Send);
 
-pub fn transcribe_zip_url() -> String {
+pub(crate) fn transcribe_zip_url() -> String {
     let zip_name = release_artifact_for(std::env::consts::OS, std::env::consts::ARCH)
         .map(|a| a.zip_name)
         .unwrap_or("transcribe-linux-x86_64.zip");

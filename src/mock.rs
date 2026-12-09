@@ -69,7 +69,7 @@ impl Transcriber for MockTranscriber {
 }
 
 /// Writes a placeholder WAV so runner tests never need ffmpeg.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct FakeMediaPreparer;
 
 impl MediaPreparer for FakeMediaPreparer {

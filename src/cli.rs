@@ -27,10 +27,6 @@ impl CliTranscriber {
         Self { store }
     }
 
-    pub fn store(&self) -> &ModelStore {
-        &self.store
-    }
-
     /// Probe `<binary> --help`: proves the binary (and its bundled libs)
     /// actually executes on this machine, not just that the file exists.
     /// Exit 127 conventionally means a shared library is missing.

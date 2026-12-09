@@ -82,7 +82,8 @@ impl Language {
         "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh",
     ];
 
-    pub fn is_supported_code(code: &str) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_supported_code(code: &str) -> bool {
         Self::SUPPORTED.contains(&code)
     }
 

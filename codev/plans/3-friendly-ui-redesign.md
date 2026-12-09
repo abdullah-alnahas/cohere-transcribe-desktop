@@ -69,7 +69,7 @@ in the spec. Direction pinned by user answers: warm friendly light, guided
 
 ```json
 [
-  {"phase": 1, "name": "design-system", "status": "pending"},
+  {"phase": 1, "name": "design-system", "status": "completed"},
   {"phase": 2, "name": "layout", "status": "pending"},
   {"phase": 3, "name": "motion-a11y", "status": "pending"},
   {"phase": 4, "name": "verify-review", "status": "pending"}

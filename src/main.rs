@@ -12,6 +12,9 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Cohere Transcribe",
         options,
-        Box::new(|_cc| Ok(Box::new(app::App::new()))),
+        Box::new(|cc| {
+            app::apply_theme(&cc.egui_ctx);
+            Ok(Box::new(app::App::new()))
+        }),
     )
 }

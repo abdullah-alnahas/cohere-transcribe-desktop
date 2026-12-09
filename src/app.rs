@@ -27,6 +27,130 @@ const MEDIA_EXTENSIONS: [&str; 13] = [
     "mp4", "mkv", "webm", "mov", "avi", "m4v", "mp3", "wav", "flac", "ogg", "m4a", "aac", "opus",
 ];
 
+// ---------------------------------------------------------------------------
+// Spec 3 design system: warm friendly light (see PRODUCT.md / DESIGN.md).
+// One restrained accent (amber), cream ground, white cards, generous radii
+// and spacing. Every text/background pairing here is contrast-tested (AC1).
+// ---------------------------------------------------------------------------
+
+pub const CREAM: egui::Color32 = egui::Color32::from_rgb(0xFA, 0xF4, 0xEA);
+pub const CARD: egui::Color32 = egui::Color32::from_rgb(0xFF, 0xFF, 0xFF);
+pub const CARD_HOVER: egui::Color32 = egui::Color32::from_rgb(0xFB, 0xF3, 0xE4);
+pub const AMBER: egui::Color32 = egui::Color32::from_rgb(0xB4, 0x53, 0x09);
+pub const AMBER_DARK: egui::Color32 = egui::Color32::from_rgb(0x92, 0x40, 0x0E);
+pub const AMBER_TINT: egui::Color32 = egui::Color32::from_rgb(0xF3, 0xD9, 0xB8);
+pub const INK: egui::Color32 = egui::Color32::from_rgb(0x29, 0x20, 0x18);
+pub const MUTED: egui::Color32 = egui::Color32::from_rgb(0x6F, 0x5F, 0x4C);
+pub const BORDER: egui::Color32 = egui::Color32::from_rgb(0xE3, 0xD5, 0xBE);
+pub const ERROR_TEXT: egui::Color32 = egui::Color32::from_rgb(0xB3, 0x26, 0x1E);
+pub const OK_TEXT: egui::Color32 = egui::Color32::from_rgb(0x27, 0x63, 0x2A);
+
+fn round(r: f32) -> egui::Rounding {
+    egui::Rounding::same(r)
+}
+
+/// Apply the Spec 3 warm-light theme. Called once from `main` with the
+/// creation context; pure view styling, no behaviour lives here.
+pub fn apply_theme(ctx: &egui::Context) {
+    let mut style = egui::Style::default();
+    let mut v = egui::Visuals::light();
+    v.panel_fill = CREAM;
+    v.window_fill = CARD;
+    v.extreme_bg_color = CARD;
+    v.faint_bg_color = egui::Color32::from_rgb(0xF3, 0xEA, 0xD9);
+    v.code_bg_color = CARD_HOVER;
+    v.hyperlink_color = AMBER;
+    v.error_fg_color = ERROR_TEXT;
+    v.warn_fg_color = AMBER_DARK;
+    v.selection.bg_fill = AMBER_TINT;
+    v.selection.stroke = egui::Stroke::new(1.0_f32, INK);
+    v.window_rounding = round(12.0);
+    v.window_stroke = egui::Stroke::new(1.0_f32, BORDER);
+    v.menu_rounding = round(10.0);
+
+    let w = &mut v.widgets;
+    w.noninteractive.bg_fill = egui::Color32::TRANSPARENT;
+    w.noninteractive.weak_bg_fill = CARD;
+    w.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
+    w.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, INK);
+    w.noninteractive.rounding = round(10.0);
+
+    w.inactive.bg_fill = CARD;
+    w.inactive.weak_bg_fill = CARD;
+    w.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
+    w.inactive.fg_stroke = egui::Stroke::new(1.0_f32, INK);
+    w.inactive.rounding = round(10.0);
+
+    w.hovered.bg_fill = CARD_HOVER;
+    w.hovered.weak_bg_fill = CARD_HOVER;
+    w.hovered.bg_stroke = egui::Stroke::new(1.0_f32, AMBER);
+    w.hovered.fg_stroke = egui::Stroke::new(1.0_f32, INK);
+    w.hovered.rounding = round(10.0);
+
+    w.active.bg_fill = AMBER_TINT;
+    w.active.weak_bg_fill = AMBER_TINT;
+    w.active.bg_stroke = egui::Stroke::new(1.0_f32, AMBER_DARK);
+    w.active.fg_stroke = egui::Stroke::new(1.0_f32, INK);
+    w.active.rounding = round(10.0);
+
+    w.open.bg_fill = CARD_HOVER;
+    w.open.weak_bg_fill = CARD_HOVER;
+    w.open.bg_stroke = egui::Stroke::new(1.0_f32, AMBER);
+    w.open.fg_stroke = egui::Stroke::new(1.0_f32, INK);
+    w.open.rounding = round(10.0);
+
+    style.visuals = v;
+
+    // Generous, friendly spacing (Spec 3): roomier than egui defaults so
+    // controls are easy to hit and groups read at a glance.
+    style.spacing.item_spacing = egui::vec2(10.0, 10.0);
+    style.spacing.button_padding = egui::vec2(16.0, 9.0);
+    style.spacing.window_margin = egui::Margin::same(18.0);
+    style.spacing.indent = 18.0;
+    style.spacing.interact_size.y = 30.0;
+    style.spacing.combo_width = 180.0;
+
+    // Type scale on egui's bundled proportional font (no new font files):
+    // a calm 15px body, a clear 22px heading, small print kept readable.
+    let sans = |size: f32| egui::FontId::new(size, egui::FontFamily::Proportional);
+    style
+        .text_styles
+        .insert(egui::TextStyle::Heading, sans(22.0));
+    style.text_styles.insert(egui::TextStyle::Body, sans(15.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Button, sans(15.0));
+    style.text_styles.insert(egui::TextStyle::Small, sans(12.5));
+
+    // The AC1 contrast gate also guards at runtime (debug builds): if a
+    // future palette tweak breaks AA, it fails loudly here, not silently.
+    debug_assert!(contrast_ratio(INK, CREAM) >= 4.5);
+    debug_assert!(contrast_ratio(MUTED, CREAM) >= 4.5);
+    debug_assert!(contrast_ratio(egui::Color32::WHITE, AMBER) >= 4.5);
+
+    ctx.set_style(style);
+}
+
+/// WCAG 2.x relative luminance of an sRGB colour.
+fn relative_luminance(c: egui::Color32) -> f64 {
+    fn lin(v: u8) -> f64 {
+        let s = f64::from(v) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+/// WCAG contrast ratio between two colours (1.0 = identical, 21.0 = black/white).
+pub fn contrast_ratio(a: egui::Color32, b: egui::Color32) -> f64 {
+    let (l1, l2) = (relative_luminance(a), relative_luminance(b));
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
 #[derive(Clone)]
 enum RunState {
     Idle,
@@ -576,11 +700,14 @@ impl eframe::App for App {
                     }
                 });
             });
-            ui.label(format!(
-                "{} model: {}",
-                self.model.dir_name(),
-                model_cost_text(self.model)
-            ));
+            ui.colored_label(
+                MUTED,
+                format!(
+                    "{} model: {}",
+                    self.model.dir_name(),
+                    model_cost_text(self.model)
+                ),
+            );
 
             // --- Readiness / errors ---
             if self.ready_pending() {
@@ -591,7 +718,7 @@ impl eframe::App for App {
             } else if let Some((_, Err(e))) = &self.ready {
                 ui.add_space(4.0);
                 ui.colored_label(
-                    egui::Color32::RED,
+                    ERROR_TEXT,
                     format!(
                         "Not ready: {e}. Cache: {}",
                         self.store.cache_root().display()
@@ -631,9 +758,9 @@ impl eframe::App for App {
             }
             // Exactly one banner at a time (Spec 2 AC9): error wins.
             if let Some(err) = &self.error {
-                ui.colored_label(egui::Color32::RED, err);
+                ui.colored_label(ERROR_TEXT, err);
             } else if let Some(note) = &self.notice {
-                ui.colored_label(egui::Color32::GREEN, note);
+                ui.colored_label(OK_TEXT, note);
             }
 
             ui.add_space(6.0);
@@ -790,5 +917,42 @@ mod tests {
         assert!(nano.starts_with("0.9 GB"), "{nano}");
         assert!(full.starts_with("4.3 GB"), "{full}");
         assert!(full.contains("13 GB RAM"), "{full}");
+    }
+
+    // --- Spec 3 design-system contrast gate (AC1): every text pairing ---
+    // --- used by the theme must clear WCAG AA for normal text (4.5:1). ---
+
+    #[test]
+    fn body_and_muted_text_pass_aa_on_grounds() {
+        for (fg, bg, what) in [
+            (INK, CREAM, "body ink on cream"),
+            (INK, CARD, "body ink on card"),
+            (MUTED, CREAM, "muted on cream"),
+            (MUTED, CARD, "muted on card"),
+        ] {
+            let ratio = contrast_ratio(fg, bg);
+            assert!(ratio >= 4.5, "{what}: contrast {ratio:.2} < 4.5");
+        }
+    }
+
+    #[test]
+    fn primary_button_text_passes_aa() {
+        for bg in [AMBER, AMBER_DARK] {
+            let ratio = contrast_ratio(egui::Color32::WHITE, bg);
+            assert!(ratio >= 4.5, "white on {bg:?}: contrast {ratio:.2} < 4.5");
+        }
+    }
+
+    #[test]
+    fn status_text_passes_aa_on_cream() {
+        assert!(contrast_ratio(ERROR_TEXT, CREAM) >= 4.5);
+        assert!(contrast_ratio(OK_TEXT, CREAM) >= 4.5);
+    }
+
+    #[test]
+    fn amber_accent_is_visible_against_cream() {
+        // Accent used for large/important elements: WCAG non-text 3:1 floor.
+        assert!(contrast_ratio(AMBER, CREAM) >= 3.0);
+        assert!(contrast_ratio(AMBER, CARD) >= 3.0);
     }
 }

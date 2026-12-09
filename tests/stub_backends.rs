@@ -329,8 +329,10 @@ fn ffmpeg_check_ready_distinguishes_missing_and_broken() {
     write_executable(&broken, "#!/bin/sh\nexit 1\n");
     let prep = FfmpegMediaPreparer::new(broken);
     let err = prep.check_ready().unwrap_err();
+    // Bugfix: a broken ffmpeg is ToolBroken, not BackendFailed, so the GUI
+    // does not offer a download that cannot repair it.
     assert!(
-        matches!(err, TranscribeError::BackendFailed { .. }),
+        matches!(err, TranscribeError::ToolBroken { ref tool, .. } if tool == "ffmpeg"),
         "got {err:?}"
     );
 }

@@ -548,7 +548,7 @@ impl App {
         if self.is_busy() {
             "Please wait for the current task to finish."
         } else if !self.ready_ok() {
-            "One or more pieces are missing — use the download button above to fix this."
+            "Fix the problem shown above to enable transcription."
         } else {
             "Choose a file in Step 1 first."
         }
@@ -583,6 +583,17 @@ fn save_decision(dest: &Path, confirmed: bool) -> SaveDecision {
     } else {
         SaveDecision::Write
     }
+}
+
+/// Whether the in-app download can plausibly repair this error. A broken
+/// external tool (ffmpeg) cannot be fixed by downloading our artifacts.
+fn repairable_by_download(err: &TranscribeError) -> bool {
+    matches!(
+        err,
+        TranscribeError::BackendNotFound { .. }
+            | TranscribeError::ModelMissing { .. }
+            | TranscribeError::BackendFailed { .. }
+    )
 }
 
 /// Download size + approximate RAM cost of a model, from the pinned
@@ -866,12 +877,7 @@ impl eframe::App for App {
                                 );
                                 // Repair is also offered for a corrupt installed
                                 // binary that fails its probe (Spec 2 AC4).
-                                let downloadable = matches!(
-                                    e,
-                                    TranscribeError::BackendNotFound { .. }
-                                        | TranscribeError::ModelMissing { .. }
-                                        | TranscribeError::BackendFailed { .. }
-                                );
+                                let downloadable = repairable_by_download(e);
                                 if downloadable && !self.mock_mode {
                                     ui.add_space(6.0);
                                     ui.horizontal(|ui| {
@@ -1111,6 +1117,24 @@ mod tests {
         std::fs::write(&dest, b"x").unwrap();
         assert_eq!(save_decision(&dest, false), SaveDecision::NeedsConfirm);
         assert_eq!(save_decision(&dest, true), SaveDecision::Write);
+    }
+
+    #[test]
+    fn broken_ffmpeg_is_not_repairable_by_download() {
+        // Bugfix regression: a broken ffmpeg used to be reported as
+        // BackendFailed, so the GUI offered a download that cannot fix it.
+        let broken = TranscribeError::ToolBroken {
+            tool: "ffmpeg".to_string(),
+            reason: "did not answer --version".to_string(),
+        };
+        assert!(!repairable_by_download(&broken));
+        assert!(repairable_by_download(&TranscribeError::BackendNotFound {
+            path: PathBuf::from("/no/such/binary"),
+        }));
+        assert!(repairable_by_download(&TranscribeError::BackendFailed {
+            exit: Some(1),
+            stderr_tail: String::new(),
+        }));
     }
 
     #[test]

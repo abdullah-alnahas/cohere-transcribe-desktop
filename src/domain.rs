@@ -244,6 +244,13 @@ pub enum TranscribeError {
         exit: Option<i32>,
         stderr_tail: String,
     },
+    /// An external tool we depend on (e.g. ffmpeg) exists but does not run.
+    /// Downloading our own artifacts cannot fix this, so it is distinct
+    /// from `BackendFailed` (Bugfix: misleading repair action).
+    ToolBroken {
+        tool: String,
+        reason: String,
+    },
     InvalidOutput(String),
     ModelMissing {
         dir: PathBuf,
@@ -270,6 +277,9 @@ impl fmt::Display for TranscribeError {
                     Some(code) => write!(f, "backend failed (exit {code}): {tail}"),
                     None => write!(f, "backend failed: {tail}"),
                 }
+            }
+            TranscribeError::ToolBroken { tool, reason } => {
+                write!(f, "{tool} is not working: {reason}")
             }
             TranscribeError::InvalidOutput(what) => write!(f, "invalid backend output: {what}"),
             TranscribeError::ModelMissing { dir, missing } => write!(

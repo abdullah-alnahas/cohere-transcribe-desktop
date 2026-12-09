@@ -41,17 +41,19 @@ impl MediaPreparer for FfmpegMediaPreparer {
             find_in_path(&self.ffmpeg).ok_or_else(|| TranscribeError::BackendNotFound {
                 path: self.ffmpeg.clone(),
             })?;
+        // 15s, not 5s: a cold or loaded machine can take a while to page in
+        // ffmpeg, and a false negative here wrongly disables transcription.
         if crate::childproc::probe_ok(
             &resolved,
             &[std::ffi::OsString::from("--version")],
-            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(15),
         ) {
             Ok(())
         } else {
-            Err(TranscribeError::BackendFailed {
-                exit: None,
-                stderr_tail: format!(
-                    "ffmpeg at {} did not run `--version` successfully (set FFMPEG_BIN to a working ffmpeg)",
+            Err(TranscribeError::ToolBroken {
+                tool: "ffmpeg".to_string(),
+                reason: format!(
+                    "{} did not answer `--version` (set FFMPEG_BIN to a working ffmpeg)",
                     resolved.display()
                 ),
             })

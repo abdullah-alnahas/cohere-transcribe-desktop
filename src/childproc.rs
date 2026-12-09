@@ -53,6 +53,21 @@ pub struct ProcessOutput {
     pub stderr_tail: String,
 }
 
+impl ProcessOutput {
+    /// `Ok(self)` when the child exited 0; otherwise the shared
+    /// `BackendFailed { exit, stderr_tail }` mapping used by both the
+    /// CLI backend and the ffmpeg preparer (Spec 4 dedupe).
+    pub(crate) fn ensure_success(self) -> Result<Self, TranscribeError> {
+        match self.exit_code {
+            Some(0) => Ok(self),
+            code => Err(TranscribeError::BackendFailed {
+                exit: code,
+                stderr_tail: self.stderr_tail,
+            }),
+        }
+    }
+}
+
 /// Run `exe args…`, forwarding stderr lines to `on_log` as they arrive.
 /// Returns `Err(Cancelled)` (child killed + reaped) if `cancel` fires.
 pub fn run_process(

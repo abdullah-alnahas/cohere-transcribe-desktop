@@ -104,16 +104,8 @@ impl Transcriber for CliTranscriber {
         args.push(req.wav_path.as_os_str().to_os_string());
         let out = run_process(&bin, &args, cancel, &mut |line| {
             emit(JobEvent::Log(line));
-        })?;
-        match out.exit_code {
-            Some(0) => {}
-            code => {
-                return Err(TranscribeError::BackendFailed {
-                    exit: code,
-                    stderr_tail: out.stderr_tail,
-                });
-            }
-        }
+        })?
+        .ensure_success()?;
         let transcript = parse_cli_output(&out.stdout, req.model, req.word_timestamps)?;
         if transcript.text.is_empty() {
             return Err(TranscribeError::InvalidOutput(

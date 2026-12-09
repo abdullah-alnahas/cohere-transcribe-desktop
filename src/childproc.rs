@@ -78,7 +78,7 @@ pub fn run_process(
     }
 
     let mut stderr_lines: Vec<String> = Vec::new();
-    let mut status;
+    let status;
     loop {
         // Forward any log lines that arrived.
         while let Ok(line) = err_rx.try_recv() {

@@ -6,6 +6,8 @@ description = "Simple local desktop app: pick a video, transcribe it with Cohere
 license = "Apache-2.0"
 
 [dependencies]
+eframe = "0.29"
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 tempfile = "3"
 
 [profile.release]

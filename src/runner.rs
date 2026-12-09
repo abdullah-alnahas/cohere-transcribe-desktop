@@ -81,6 +81,7 @@ fn run_pipeline(
 
 /// Convenience bundle for the GUI: preparer + transcriber behind `Arc`s so
 /// the worker thread can own them while the UI keeps spawn parameters.
+#[derive(Clone)]
 pub struct JobRunner {
     pub preparer: Arc<dyn MediaPreparer>,
     pub transcriber: Arc<dyn Transcriber>,

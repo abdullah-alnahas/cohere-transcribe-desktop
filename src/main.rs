@@ -1,5 +1,15 @@
-fn main() {
-    // Placeholder until Phase 3 lands the egui app.
-    // The library (domain/store/render/mock) is exercised by `cargo test`.
-    println!("cohere-transcribe-desktop: GUI arrives in Phase 3 (see codev/plans/1-video-transcription.md)");
+mod app;
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([780.0, 640.0])
+            .with_min_inner_size([520.0, 420.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Cohere Transcribe",
+        options,
+        Box::new(|_cc| Ok(Box::new(app::App::new()))),
+    )
 }

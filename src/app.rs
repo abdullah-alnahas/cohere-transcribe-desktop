@@ -1,0 +1,428 @@
+//! egui application (Phase 3): a thin view over the job runner.
+//! All behaviour lives in `store`/`runner`/`render`; this module only
+//! collects inputs, spawns one worker thread per job, and renders events.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+use std::time::Duration;
+
+use eframe::egui;
+
+use cohere_transcribe_desktop::cli::CliTranscriber;
+use cohere_transcribe_desktop::domain::{
+    CancelToken, JobEvent, Language, MediaPreparer, ModelSize, Stage, TranscribeError,
+    Transcript, TranscriptMode, Transcriber,
+};
+use cohere_transcribe_desktop::ffmpeg::FfmpegMediaPreparer;
+use cohere_transcribe_desktop::mock::{FakeMediaPreparer, MockTranscriber};
+use cohere_transcribe_desktop::render::render_txt;
+use cohere_transcribe_desktop::runner::{JobRunner, JobSpec};
+use cohere_transcribe_desktop::store::ModelStore;
+
+const MEDIA_EXTENSIONS: [&str; 13] = [
+    "mp4", "mkv", "webm", "mov", "avi", "m4v", "mp3", "wav", "flac", "ogg", "m4a", "aac", "opus",
+];
+
+#[derive(Clone)]
+enum RunState {
+    Idle,
+    Running {
+        cancel: CancelToken,
+        stage: Option<Stage>,
+    },
+}
+
+pub struct App {
+    store: ModelStore,
+    runner: JobRunner,
+    mock_mode: bool,
+
+    picked: Option<PathBuf>,
+    path_text: String,
+    model: ModelSize,
+    /// `"auto"` or a language code.
+    lang_code: String,
+    mode: TranscriptMode,
+
+    state: RunState,
+    rx: Option<Receiver<JobEvent>>,
+    logs: Vec<String>,
+    transcript: Option<Transcript>,
+    notice: Option<String>,
+    error: Option<String>,
+
+    ready: Result<(), TranscribeError>,
+}
+
+impl App {
+    pub fn new() -> Self {
+        let store = ModelStore::new();
+        let mock_mode = std::env::var("COHERE_TRANSCRIBE_MOCK").is_ok_and(|v| v == "1");
+        let runner = if mock_mode {
+            let preparer: Arc<dyn MediaPreparer> = Arc::new(FakeMediaPreparer);
+            let transcriber: Arc<dyn Transcriber> = Arc::new(MockTranscriber::default());
+            JobRunner::new(preparer, transcriber)
+        } else {
+            let preparer: Arc<dyn MediaPreparer> =
+                Arc::new(FfmpegMediaPreparer::from_store(&store));
+            let transcriber: Arc<dyn Transcriber> =
+                Arc::new(CliTranscriber::new(store.clone()));
+            JobRunner::new(preparer, transcriber)
+        };
+        let mut app = Self {
+            store,
+            runner,
+            mock_mode,
+            picked: None,
+            path_text: String::new(),
+            model: ModelSize::default(),
+            lang_code: "auto".to_string(),
+            mode: TranscriptMode::default(),
+            state: RunState::Idle,
+            rx: None,
+            logs: Vec::new(),
+            transcript: None,
+            notice: None,
+            error: None,
+            ready: Ok(()),
+        };
+        app.refresh_ready();
+        app
+    }
+
+    fn refresh_ready(&mut self) {
+        if self.mock_mode {
+            self.ready = Ok(());
+            return;
+        }
+        self.ready = self.runner.transcriber.check_ready(self.model, &self.store);
+    }
+
+    fn selected_media(&self) -> Option<PathBuf> {
+        if let Some(p) = &self.picked {
+            return Some(p.clone());
+        }
+        let text = self.path_text.trim();
+        if text.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(text))
+        }
+    }
+
+    fn is_running(&self) -> bool {
+        matches!(self.state, RunState::Running { .. })
+    }
+
+    fn start_job(&mut self) {
+        let Some(media) = self.selected_media() else {
+            self.error = Some("Choose a video or audio file first.".to_string());
+            return;
+        };
+        if self.ready.is_err() {
+            self.refresh_ready();
+            if self.ready.is_err() {
+                return;
+            }
+        }
+        let language = if self.lang_code == "auto" {
+            Language::Auto
+        } else {
+            Language::Code(self.lang_code.clone())
+        };
+        let spec = JobSpec {
+            media_path: media,
+            model: self.model,
+            language,
+            mode: self.mode,
+        };
+        let (tx, rx) = channel();
+        let cancel = CancelToken::new();
+        let runner = self.runner.clone();
+        let worker_cancel = cancel.clone();
+        std::thread::spawn(move || {
+            runner.run(&spec, &worker_cancel, &tx);
+        });
+        self.state = RunState::Running {
+            cancel,
+            stage: Some(Stage::ExtractingAudio),
+        };
+        self.rx = Some(rx);
+        self.logs.clear();
+        self.transcript = None;
+        self.notice = None;
+        self.error = None;
+    }
+
+    fn cancel_job(&mut self) {
+        if let RunState::Running { cancel, .. } = &self.state {
+            cancel.cancel();
+        }
+    }
+
+    fn drain_events(&mut self) {
+        let events: Vec<JobEvent> = match &self.rx {
+            Some(rx) => rx.try_iter().collect(),
+            None => return,
+        };
+        let mut finished = false;
+        for event in events {
+            match event {
+                JobEvent::Stage(stage) => {
+                    if let RunState::Running { stage: s, .. } = &mut self.state {
+                        *s = Some(stage);
+                    }
+                }
+                JobEvent::Log(line) => {
+                    self.logs.push(line);
+                    if self.logs.len() > 500 {
+                        let overflow = self.logs.len() - 500;
+                        self.logs.drain(0..overflow);
+                    }
+                }
+                JobEvent::Completed(Ok(transcript)) => {
+                    self.transcript = Some(transcript);
+                    finished = true;
+                }
+                JobEvent::Completed(Err(TranscribeError::Cancelled)) => {
+                    self.notice = Some("Cancelled.".to_string());
+                    finished = true;
+                }
+                JobEvent::Completed(Err(e)) => {
+                    self.error = Some(e.to_string());
+                    finished = true;
+                }
+            }
+        }
+        if finished {
+            self.state = RunState::Idle;
+            self.rx = None;
+        }
+    }
+
+    fn save_transcript(&mut self) {
+        let (Some(transcript), Some(media)) = (&self.transcript, self.selected_media()) else {
+            return;
+        };
+        let target = media.with_extension("txt");
+        match std::fs::write(&target, render_txt(transcript)) {
+            Ok(()) => {
+                self.notice = Some(format!("Saved transcript to {}", target.display()));
+                self.error = None;
+            }
+            Err(e) => {
+                self.error = Some(format!("Could not save {}: {e}", target.display()));
+            }
+        }
+    }
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn stage_label(stage: &Stage) -> String {
+    match stage {
+        Stage::ExtractingAudio => "Extracting audio (ffmpeg)…".to_string(),
+        Stage::LoadingModel(model) => format!("Loading model ({})…", model.dir_name()),
+        Stage::Transcribing => "Transcribing…".to_string(),
+        Stage::Done => "Done".to_string(),
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Drag-and-drop a media file anywhere onto the window.
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if let Some(first) = dropped.into_iter().next() {
+            self.picked = Some(first.clone());
+            self.path_text = first.to_string_lossy().to_string();
+        }
+
+        self.drain_events();
+        if self.is_running() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.heading("Cohere Transcribe — video to text (local)");
+            if self.mock_mode {
+                ui.label("⚠ Mock mode (COHERE_TRANSCRIBE_MOCK=1): no real transcription.");
+            }
+            ui.add_space(6.0);
+
+            // --- File row ---
+            ui.horizontal(|ui| {
+                if ui.button("Browse…").clicked() {
+                    let picked = rfd::FileDialog::new()
+                        .add_filter("Media files", &MEDIA_EXTENSIONS)
+                        .pick_file();
+                    if let Some(p) = picked {
+                        self.path_text = p.to_string_lossy().to_string();
+                        self.picked = Some(p);
+                    }
+                }
+                ui.label("File (or drop it onto this window):");
+            });
+            ui.add(
+                egui::TextEdit::singleline(&mut self.path_text)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("/path/to/video.mp4"),
+            );
+            if self.path_text.trim().is_empty() {
+                self.picked = None;
+            }
+
+            ui.add_space(6.0);
+
+            // --- Options row ---
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_label("Model")
+                    .selected_text(self.model.label())
+                    .show_ui(ui, |ui| {
+                        let changed = ui
+                            .selectable_value(
+                                &mut self.model,
+                                ModelSize::Nano,
+                                ModelSize::Nano.label(),
+                            )
+                            .changed()
+                            || ui
+                                .selectable_value(
+                                    &mut self.model,
+                                    ModelSize::Full,
+                                    ModelSize::Full.label(),
+                                )
+                                .changed();
+                        if changed {
+                            self.refresh_ready();
+                        }
+                    });
+
+                egui::ComboBox::from_label("Language")
+                    .selected_text(if self.lang_code == "auto" {
+                        "Auto-detect".to_string()
+                    } else {
+                        self.lang_code.clone()
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.lang_code,
+                            "auto".to_string(),
+                            "Auto-detect",
+                        );
+                        for code in Language::SUPPORTED {
+                            ui.selectable_value(&mut self.lang_code, code.to_string(), code);
+                        }
+                    });
+
+                egui::ComboBox::from_label("Mode")
+                    .selected_text(match self.mode {
+                        TranscriptMode::Verbatim => "Verbatim",
+                        TranscriptMode::Clean => "Clean",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.mode,
+                            TranscriptMode::Verbatim,
+                            "Verbatim",
+                        );
+                        ui.selectable_value(&mut self.mode, TranscriptMode::Clean, "Clean");
+                    });
+            });
+
+            // --- Readiness / errors ---
+            if let Err(e) = &self.ready {
+                ui.add_space(4.0);
+                ui.colored_label(
+                    egui::Color32::RED,
+                    format!(
+                        "Not ready: {e}. Cache: {}",
+                        self.store.cache_root().display()
+                    ),
+                );
+            }
+            if let Some(err) = &self.error {
+                ui.colored_label(egui::Color32::RED, err);
+            }
+            if let Some(note) = &self.notice {
+                ui.colored_label(egui::Color32::GREEN, note);
+            }
+
+            ui.add_space(6.0);
+
+            // --- Action row ---
+            ui.horizontal(|ui| {
+                let can_start = !self.is_running()
+                    && self.ready.is_ok()
+                    && self.selected_media().is_some();
+                if ui
+                    .add_enabled(can_start, egui::Button::new("▶ Transcribe"))
+                    .clicked()
+                {
+                    self.start_job();
+                }
+                if ui
+                    .add_enabled(self.is_running(), egui::Button::new("■ Cancel"))
+                    .clicked()
+                {
+                    self.cancel_job();
+                }
+                let can_save = !self.is_running() && self.transcript.is_some();
+                if ui
+                    .add_enabled(can_save, egui::Button::new("💾 Save .txt"))
+                    .clicked()
+                {
+                    self.save_transcript();
+                }
+                if let RunState::Running { stage, .. } = &self.state {
+                    ui.label(stage.as_ref().map(stage_label).unwrap_or_default());
+                }
+            });
+
+            ui.add_space(6.0);
+
+            // --- Transcript ---
+            ui.label("Transcript:");
+            egui::ScrollArea::vertical()
+                .id_salt("transcript")
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    match &self.transcript {
+                        Some(t) => {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut t.text.clone())
+                                    .desired_width(f32::INFINITY)
+                                    .frame(false),
+                            );
+                        }
+                        None => {
+                            ui.label("(nothing transcribed yet)");
+                        }
+                    }
+                });
+
+            ui.add_space(4.0);
+
+            // --- Log ---
+            ui.label("Log:");
+            egui::ScrollArea::vertical()
+                .id_salt("log")
+                .max_height(140.0)
+                .show(ui, |ui| {
+                    for line in &self.logs {
+                        ui.label(line);
+                    }
+                });
+        });
+    }
+}

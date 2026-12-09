@@ -127,7 +127,7 @@ Revert phase commit; Phase 1 core + mock remain usable.
 ---
 
 ### Phase 3: egui app: picker, progress, transcript, save
-**Dependencies**: Phase 2. **Status**: pending
+**Dependencies**: Phase 2. **Status**: completed
 
 #### Objectives
 The actual desktop app a user touches — still thin: all logic stays in runner/store/render; the GUI is a view over `JobEvent`s.

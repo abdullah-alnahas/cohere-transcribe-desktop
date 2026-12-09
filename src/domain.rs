@@ -216,6 +216,12 @@ pub enum Stage {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct JobId(pub u64);
 
+impl std::fmt::Display for JobId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 /// Events flowing from a backend to the job runner (internal stream).
 /// The runner tags these with a [`JobId`] when forwarding to the GUI.
 #[derive(Clone, Debug)]
@@ -376,6 +382,13 @@ mod tests {
         let clone = t.clone();
         clone.cancel();
         assert!(t.is_cancelled());
+    }
+
+    #[test]
+    fn job_id_displays_its_number() {
+        // Spec 5 F2: callers should not need Debug formatting.
+        assert_eq!(JobId(42).to_string(), "42");
+        assert_eq!(format!("job {}", JobId(7)), "job 7");
     }
 
     #[test]

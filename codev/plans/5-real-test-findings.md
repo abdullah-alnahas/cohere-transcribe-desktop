@@ -2,10 +2,10 @@
 
 ```json
 [
-  {"phase": 1, "name": "ffmpeg-error-context", "status": "pending"},
-  {"phase": 2, "name": "jobid-display", "status": "pending"},
-  {"phase": 3, "name": "permanent-real-pipeline-test", "status": "pending"},
-  {"phase": 4, "name": "verify-review", "status": "pending"}
+  {"phase": 1, "name": "ffmpeg-error-context", "status": "completed"},
+  {"phase": 2, "name": "jobid-display", "status": "completed"},
+  {"phase": 3, "name": "permanent-real-pipeline-test", "status": "completed"},
+  {"phase": 4, "name": "verify-review", "status": "completed"}
 ]
 ```
 

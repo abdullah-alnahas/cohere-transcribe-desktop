@@ -41,8 +41,8 @@
 
 ## Acceptance criteria
 
-- [ ] AC1: ffmpeg failure tail begins with a sentence naming ffmpeg and a fix hint; stub test still passes.
-- [ ] AC2: `JobId` implements `Display`; unit test covers it.
-- [ ] AC3: `tests/real_pipeline.rs` exists, is env-gated, and passes on the real cache + real mp4; the temporary probe is removed.
-- [ ] AC4: `cargo fmt --check`, clippy `-D warnings`, full `cargo test` green; release build ok.
-- [ ] AC5: findings (incl. F3 limitation) recorded; SPIR review written.
+- [x] AC1: ffmpeg failure tail begins with a sentence naming ffmpeg and a fix hint; stub test still passes.
+- [x] AC2: `JobId` implements `Display`; unit test covers it.
+- [x] AC3: `tests/real_pipeline.rs` exists, is env-gated, and passes on the real cache + real mp4; the temporary probe is removed.
+- [x] AC4: `cargo fmt --check`, clippy `-D warnings`, full `cargo test` green; release build ok.
+- [x] AC5: findings (incl. F3 limitation) recorded; SPIR review written.

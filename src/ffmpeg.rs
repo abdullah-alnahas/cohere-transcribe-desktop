@@ -88,10 +88,23 @@ impl MediaPreparer for FfmpegMediaPreparer {
             "wav".into(),
             dst_wav.as_os_str().to_os_string(),
         ];
-        run_process(&self.ffmpeg, &args, cancel, &mut |line| {
+        let out = run_process(&self.ffmpeg, &args, cancel, &mut |line| {
             emit(JobEvent::Log(line));
-        })?
-        .ensure_success()?;
+        })?;
+        if let Err(e) = out.ensure_success() {
+            // Name the tool that actually failed and suggest a fix:
+            // "backend failed" alone leaves the user guessing.
+            return match e {
+                TranscribeError::BackendFailed { exit, stderr_tail } => {
+                    let stderr_tail = format!(
+                        "ffmpeg could not read the media file \
+                         (is it a supported video or audio file?)\n{stderr_tail}"
+                    );
+                    Err(TranscribeError::BackendFailed { exit, stderr_tail })
+                }
+                other => Err(other),
+            };
+        }
         if !dst_wav.is_file()
             || std::fs::metadata(dst_wav)
                 .map(|m| m.len() == 0)

@@ -18,3 +18,5 @@
 - Component map — locating any piece of code.
 - Backend flip conditions — choosing CLI vs server vs libtorch for new work.
 - Data flow — tracing a job from picker to saved .txt/.srt/.vtt.
+
+- Spec 6 UI: hero drop card, collapsed Options disclosure, body 16px, one 44px CTA, explicit completion state.

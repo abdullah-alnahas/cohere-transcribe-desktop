@@ -53,13 +53,13 @@ Spec 5 F3), not failed.
 
 ## Acceptance criteria
 
-- [ ] AC1: Type scale updated (Heading 26, Body 16, Small 13); contrast tests still pass.
-- [ ] AC2: Hero drop card with the two states (empty prompt / chosen file name+path+Change) and a persistently labelled path field.
-- [ ] AC3: Options (model, language, style, word timestamps, cost) live in a collapsed disclosure; default closed; all behaviors preserved (model change refreshes readiness, word-ts gated by capabilities).
-- [ ] AC4: Exactly one primary CTA ("Transcribe to text", 44px, amber when enabled); running/downloading states replace it in place with stage + Cancel; readiness line compact.
-- [ ] AC5: Result card titled "Your transcript is ready"; Copy + Save trio keep their confirm-overwrite behavior.
-- [ ] AC6: No layout clipping at 780x700 or 520 min width (screenshots inspected); 65 tests, clippy `-D warnings`, fmt green; release build ok.
-- [ ] AC7: SPIR review written, ACs ticked, arch/lessons routing updated.
+- [x] AC1: Type scale updated (Heading 26, Body 16, Small 13); contrast tests still pass.
+- [x] AC2: Hero drop card with the two states (empty prompt / chosen file name+path+Change) and a persistently labelled path field.
+- [x] AC3: Options (model, language, style, word timestamps, cost) live in a collapsed disclosure; default closed; all behaviors preserved (model change refreshes readiness, word-ts gated by capabilities).
+- [x] AC4: Exactly one primary CTA ("Transcribe to text", 44px, amber when enabled); running/downloading states replace it in place with stage + Cancel; readiness line compact.
+- [x] AC5: Result card titled "Your transcript is ready"; Copy + Save trio keep their confirm-overwrite behavior.
+- [x] AC6: No layout clipping at 780x700 or 520 min width (screenshots inspected); 65 tests, clippy `-D warnings`, fmt green; release build ok.
+- [x] AC7: SPIR review written, ACs ticked, arch/lessons routing updated.
 
 ## Non-goals
 

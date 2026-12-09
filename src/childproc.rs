@@ -39,15 +39,29 @@ pub fn run_process(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child: Child = cmd.spawn().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            TranscribeError::BackendNotFound {
-                path: exe.to_path_buf(),
+    // A just-written executable can briefly fail with ETXTBSY (26) —
+    // freshly extracted download, or a stub script in tests. Retry briefly (bounded).
+    let mut child: Child = {
+        let mut attempt = 0u32;
+        loop {
+            match cmd.spawn() {
+                Ok(c) => break c,
+                Err(e) if e.raw_os_error() == Some(26) && attempt < 40 => {
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(e) => {
+                    return Err(if e.kind() == std::io::ErrorKind::NotFound {
+                        TranscribeError::BackendNotFound {
+                            path: exe.to_path_buf(),
+                        }
+                    } else {
+                        TranscribeError::Io(format!("failed to spawn {}: {e}", exe.display()))
+                    });
+                }
             }
-        } else {
-            TranscribeError::Io(format!("failed to spawn {}: {e}", exe.display()))
         }
-    })?;
+    };
 
     // stdout drain thread -> bytes via channel.
     let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();

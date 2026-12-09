@@ -10,6 +10,7 @@ use std::time::Duration;
 use eframe::egui;
 
 use cohere_transcribe_desktop::cli::CliTranscriber;
+use cohere_transcribe_desktop::download::{run_download, DownloadEvent};
 use cohere_transcribe_desktop::domain::{
     CancelToken, JobEvent, Language, MediaPreparer, ModelSize, Stage, TranscribeError,
     Transcript, TranscriptMode, Transcriber,
@@ -47,6 +48,8 @@ pub struct App {
 
     state: RunState,
     rx: Option<Receiver<JobEvent>>,
+    dl_rx: Option<Receiver<DownloadEvent>>,
+    dl_cancel: Option<CancelToken>,
     logs: Vec<String>,
     transcript: Option<Transcript>,
     notice: Option<String>,
@@ -81,6 +84,8 @@ impl App {
             mode: TranscriptMode::default(),
             state: RunState::Idle,
             rx: None,
+            dl_rx: None,
+            dl_cancel: None,
             logs: Vec::new(),
             transcript: None,
             notice: None,
@@ -158,6 +163,63 @@ impl App {
     fn cancel_job(&mut self) {
         if let RunState::Running { cancel, .. } = &self.state {
             cancel.cancel();
+        }
+    }
+
+    fn is_downloading(&self) -> bool {
+        self.dl_rx.is_some()
+    }
+
+    fn start_download(&mut self) {
+        if self.is_downloading() || self.mock_mode {
+            return;
+        }
+        let (tx, rx) = channel();
+        let cancel = CancelToken::new();
+        let worker_cancel = cancel.clone();
+        let store = self.store.clone();
+        let model = self.model;
+        std::thread::spawn(move || {
+            run_download(store, model, worker_cancel, tx);
+        });
+        self.dl_rx = Some(rx);
+        self.dl_cancel = Some(cancel);
+        self.logs.clear();
+        self.error = None;
+        self.notice = Some(format!(
+            "Downloading missing pieces ({} model)…",
+            model.dir_name()
+        ));
+    }
+
+    fn drain_downloads(&mut self) {
+        let events: Vec<DownloadEvent> = match &self.dl_rx {
+            Some(rx) => rx.try_iter().collect(),
+            None => return,
+        };
+        let mut done = false;
+        for event in events {
+            match event {
+                DownloadEvent::Log(line) => self.logs.push(line),
+                DownloadEvent::Done(Ok(())) => {
+                    self.notice = Some("Download complete — ready to transcribe.".to_string());
+                    self.error = None;
+                    done = true;
+                }
+                DownloadEvent::Done(Err(TranscribeError::Cancelled)) => {
+                    self.notice = Some("Download cancelled.".to_string());
+                    done = true;
+                }
+                DownloadEvent::Done(Err(e)) => {
+                    self.error = Some(format!("Download failed: {e}"));
+                    done = true;
+                }
+            }
+        }
+        if done {
+            self.dl_rx = None;
+            self.dl_cancel = None;
+            self.refresh_ready();
         }
     }
 
@@ -249,7 +311,8 @@ impl eframe::App for App {
         }
 
         self.drain_events();
-        if self.is_running() {
+        self.drain_downloads();
+        if self.is_running() || self.is_downloading() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
 
@@ -350,6 +413,34 @@ impl eframe::App for App {
                         self.store.cache_root().display()
                     ),
                 );
+                let downloadable = matches!(
+                    e,
+                    TranscribeError::BackendNotFound { .. }
+                        | TranscribeError::ModelMissing { .. }
+                );
+                if downloadable && !self.mock_mode {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                !self.is_downloading() && !self.is_running(),
+                                egui::Button::new(format!(
+                                    "⬇ Download missing pieces ({} model)",
+                                    self.model.dir_name()
+                                )),
+                            )
+                            .clicked()
+                        {
+                            self.start_download();
+                        }
+                        if self.is_downloading()
+                            && ui.button("■ Cancel download").clicked()
+                        {
+                            if let Some(c) = &self.dl_cancel {
+                                c.cancel();
+                            }
+                        }
+                    });
+                }
             }
             if let Some(err) = &self.error {
                 ui.colored_label(egui::Color32::RED, err);

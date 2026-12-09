@@ -4,6 +4,7 @@
 pub mod childproc;
 pub mod cli;
 pub mod domain;
+pub mod download;
 pub mod ffmpeg;
 pub mod mock;
 pub mod render;

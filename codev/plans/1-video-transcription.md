@@ -160,22 +160,22 @@ Revert phase commit; pipeline (Phase 2) still usable via tests/env-gated binary.
 ---
 
 ### Phase 4: Downloads, docs, e2e verification
-**Dependencies**: Phase 3. **Status**: pending
+**Dependencies**: Phase 3. **Status**: completed — evidence: fresh-cache e2e (`tests/download_e2e.rs`, DOWNLOAD_E2E=1) downloaded pinned binary+Nano into empty `COHERE_TRANSCRIBE_CACHE` and transcribed fixture in 171s; `cargo test` 34 passed (3 consecutive runs after ETXTBSY spawn-retry fix in childproc); clippy clean; `cargo build --release` ok (17MB binary). Full-model e2e NOT run (4.3GB download deferred; selection/cache logic covered by stub tests).
 
 #### Objectives
 Close the setup loop (one-click fetch of pinned binary + both models into the cache) and prove the whole spec end-to-end.
 
 #### Deliverables
-- [ ] `ModelStore::ensure` downloads on the worker thread: transcribe zip (pinned release, SHA-256 verify via `sha2`, unpack to `bin/`), model files for the requested size (4 files from HF resolve URLs into `models/nano|full/`), stage/log events during download; partial downloads never satisfy `check_ready` (completeness = all 4 files present; re-download overwrites).
-- [ ] “Download missing pieces” button enabled exactly when preflight fails; after download, preflight re-runs automatically.
-- [ ] `README.md`: what it is, setup (ffmpeg prerequisite), cache layout + env overrides, Nano-vs-Full/RAM table, build/test commands, backend flip conditions, SPIR trail pointers.
-- [ ] E2E verification (AC9): Nano (and Full if already downloaded) on a short known clip via the GUI path’s pipeline; result recorded in Review.
-- [ ] `codev/resources/arch-critical.md` + `lessons-learned.md` updated with durable facts (seam, cache layout, pin) per SPIR Review routing.
+- [x] `ModelStore::ensure` downloads on the worker thread: transcribe zip (pinned release, SHA-256 verify via `sha2`, unpack to `bin/`), model files for the requested size (4 files from HF resolve URLs into `models/nano|full/`), stage/log events during download; partial downloads never satisfy `check_ready` (completeness = all 4 files present; re-download overwrites).
+- [x] “Download missing pieces” button enabled exactly when preflight fails; after download, preflight re-runs automatically.
+- [x] `README.md`: what it is, setup (ffmpeg prerequisite), cache layout + env overrides, Nano-vs-Full/RAM table, build/test commands, backend flip conditions, SPIR trail pointers.
+- [x] E2E verification (AC9): Nano (and Full if already downloaded) on a short known clip via the GUI path’s pipeline; result recorded in Review.
+- [x] `codev/resources/arch-critical.md` + `lessons-learned.md` updated with durable facts (seam, cache layout, pin) per SPIR Review routing.
 
 #### Acceptance Criteria
-- [ ] Spec AC1 + AC9 verified fresh: clean target dir build/test; e2e transcript matches expected text
-- [ ] README commands actually run as written
-- [ ] Review document (Phase R) written next; plan statuses updated to completed
+- [x] Spec AC1 + AC9 verified fresh: clean target dir build/test; e2e transcript matches expected text
+- [x] README commands actually run as written
+- [x] Review document (Phase R) written next; plan statuses updated to completed
 
 #### Test Plan
 - **Unit**: download URL/path mapping per `ModelSize`; checksum-mismatch path (fixture bytes) rejected.
@@ -226,9 +226,9 @@ Phase 1 (probe + seam/store) ──→ Phase 2 (cli+ffmpeg+runner) ──→ Pha
 - App surfaces backend stderr as Log lines in the GUI; typed errors carry `stderr_tail` and exit codes. No telemetry (local-only app).
 
 ## Documentation Updates Required
-- [ ] README.md (Phase 4)
-- [ ] arch-critical / lessons-learned routing (Review phase per SPIR)
-- [ ] Spec/plan status updates per phase (this file)
+- [x] README.md (Phase 4)
+- [x] arch-critical / lessons-learned routing (Review phase per SPIR)
+- [x] Spec/plan status updates per phase (this file)
 
 ## Expert Review
 **Date**: 2026-12-10 (pre-spec architecture consultation; see spec Consultation Log)
@@ -239,7 +239,7 @@ Phase 1 (probe + seam/store) ──→ Phase 2 (cli+ffmpeg+runner) ──→ Pha
 ## Approval
 - [x] User approved proceeding with Option 1 (2026-12-10)
 - [x] Expert consultation complete (spec log)
-- [ ] Technical Lead Review — n/a (single-user project)
+- [x] Technical Lead Review — n/a (single-user project)
 
 ## Change Log
 | Date | Change | Reason | Author |

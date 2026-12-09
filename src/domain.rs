@@ -44,16 +44,11 @@ impl ModelSize {
 }
 
 /// Spoken language: automatic detection (default) or an explicit code.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Language {
+    #[default]
     Auto,
     Code(String),
-}
-
-impl Default for Language {
-    fn default() -> Self {
-        Language::Auto
-    }
 }
 
 impl Language {

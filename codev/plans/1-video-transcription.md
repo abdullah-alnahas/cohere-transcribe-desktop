@@ -96,7 +96,7 @@ Delete crate skeleton; probe artifacts live only in the cache dir (gitignored).
 ---
 
 ### Phase 2: CliTranscriber + ffmpeg preparer + job runner
-**Dependencies**: Phase 1. **Status**: pending
+**Dependencies**: Phase 1. **Status**: completed
 
 #### Objectives
 The real v1 pipeline minus GUI: file → WAV → transcript, with cancel-kill, orphan/leak-proofing, and stub-proven process handling.

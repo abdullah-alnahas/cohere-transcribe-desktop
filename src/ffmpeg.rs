@@ -1,0 +1,79 @@
+//! `FfmpegMediaPreparer`: video/audio file -> 16 kHz mono WAV via ffmpeg.
+//! This is the *only* component that knows about media containers; every
+//! transcription backend downstream receives the same prepared WAV.
+
+use std::path::{Path, PathBuf};
+
+use crate::childproc::run_process;
+use crate::domain::{
+    CancelToken, JobEvent, MediaPreparer, ProgressSink, Stage, TranscribeError,
+};
+use crate::store::ModelStore;
+
+#[derive(Clone, Debug)]
+pub struct FfmpegMediaPreparer {
+    ffmpeg: PathBuf,
+}
+
+impl FfmpegMediaPreparer {
+    pub fn new(ffmpeg: PathBuf) -> Self {
+        Self { ffmpeg }
+    }
+
+    pub fn from_store(store: &ModelStore) -> Self {
+        Self::new(store.ffmpeg_path())
+    }
+}
+
+impl MediaPreparer for FfmpegMediaPreparer {
+    fn prepare(
+        &self,
+        src: &Path,
+        dst_wav: &Path,
+        cancel: &CancelToken,
+        emit: ProgressSink<'_>,
+    ) -> Result<(), TranscribeError> {
+        emit(JobEvent::Stage(Stage::ExtractingAudio));
+        if cancel.is_cancelled() {
+            return Err(TranscribeError::Cancelled);
+        }
+        if let Some(parent) = dst_wav.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let args: Vec<std::ffi::OsString> = vec![
+            "-y".into(),
+            "-hide_banner".into(),
+            "-loglevel".into(),
+            "warning".into(),
+            "-i".into(),
+            src.as_os_str().to_os_string(),
+            "-vn".into(),
+            "-ac".into(),
+            "1".into(),
+            "-ar".into(),
+            "16000".into(),
+            "-f".into(),
+            "wav".into(),
+            dst_wav.as_os_str().to_os_string(),
+        ];
+        let out = run_process(&self.ffmpeg, &args, cancel, &mut |line| {
+            emit(JobEvent::Log(line));
+        })?;
+        match out.exit_code {
+            Some(0) => {}
+            code => {
+                return Err(TranscribeError::BackendFailed {
+                    exit: code,
+                    stderr_tail: out.stderr_tail,
+                });
+            }
+        }
+        if !dst_wav.is_file() || std::fs::metadata(dst_wav).map(|m| m.len() == 0).unwrap_or(true) {
+            return Err(TranscribeError::InvalidOutput(format!(
+                "ffmpeg produced no audio at {}",
+                dst_wav.display()
+            )));
+        }
+        Ok(())
+    }
+}

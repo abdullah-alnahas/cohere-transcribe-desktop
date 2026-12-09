@@ -1,0 +1,238 @@
+//! Stub-executable tests for the CLI backend and ffmpeg preparer.
+//! Fake `transcribe`/`ffmpeg` shell scripts record their argv and behave
+//! (success / failure / empty / sleep) — no model weights needed (AC8).
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use cohere_transcribe_desktop::cli::CliTranscriber;
+use cohere_transcribe_desktop::domain::{
+    CancelToken, JobEvent, Language, MediaPreparer, ModelSize, TranscribeError, TranscribeRequest,
+    Transcriber, TranscriptMode,
+};
+use cohere_transcribe_desktop::ffmpeg::FfmpegMediaPreparer;
+use cohere_transcribe_desktop::store::{ModelStore, MODEL_FILES};
+
+fn write_executable(path: &Path, script: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, script).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn touch_model_files(store: &ModelStore, size: ModelSize) {
+    for f in MODEL_FILES {
+        let p = store.model_dir(size).join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"x").unwrap();
+    }
+}
+
+/// Store in a temp cache whose `bin/transcribe` is a stub script.
+/// Returns (tempdir guard, store, argv record file).
+fn setup_stub(body: &str) -> (tempfile::TempDir, ModelStore, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ModelStore::with_root(tmp.path().join("cache"));
+    let argv_file = tmp.path().join("argv.txt");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\n{body}\n",
+        argv_file.display()
+    );
+    write_executable(&store.binary_path(), &script);
+    touch_model_files(&store, ModelSize::Nano);
+    touch_model_files(&store, ModelSize::Full);
+    (tmp, store, argv_file)
+}
+
+fn read_argv(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+fn req(wav: PathBuf, model: ModelSize) -> TranscribeRequest {
+    TranscribeRequest {
+        media_path: PathBuf::from("video.mp4"),
+        wav_path: wav,
+        model,
+        language: Language::Auto,
+        mode: TranscriptMode::Verbatim,
+        word_timestamps: false,
+    }
+}
+
+#[test]
+fn cli_success_records_args_and_returns_transcript() {
+    let (_tmp, store, argv_file) = setup_stub(
+        "echo 'stub log line' >&2\necho 'stub transcript text'",
+    );
+    let cli = CliTranscriber::new(store.clone());
+    let mut events = Vec::new();
+    let out = cli
+        .transcribe(
+            &req(PathBuf::from("/tmp/audio.wav"), ModelSize::Nano),
+            &CancelToken::new(),
+            &mut |e| events.push(e),
+        )
+        .unwrap();
+    assert_eq!(out.text, "stub transcript text");
+    assert_eq!(out.model_used, ModelSize::Nano);
+
+    let argv = read_argv(&argv_file);
+    assert!(argv.contains(&"-m".to_string()), "argv: {argv:?}");
+    assert!(
+        argv.contains(&store.model_dir(ModelSize::Nano).to_string_lossy().to_string()),
+        "nano dir in argv: {argv:?}"
+    );
+    assert!(argv.contains(&"--language".to_string()));
+    assert!(argv.contains(&"auto".to_string()));
+    assert!(argv.contains(&"--transcript-mode".to_string()));
+    assert!(argv.contains(&"verbatim".to_string()));
+    assert!(argv.contains(&"/tmp/audio.wav".to_string()));
+
+    assert!(events.iter().any(|e| matches!(
+        e,
+        JobEvent::Log(l) if l.contains("stub log line")
+    )));
+    assert!(matches!(
+        events.last().unwrap(),
+        JobEvent::Stage(cohere_transcribe_desktop::domain::Stage::Done)
+    ));
+}
+
+#[test]
+fn cli_full_model_uses_full_dir() {
+    let (_tmp, store, argv_file) = setup_stub("echo 'full text'");
+    let cli = CliTranscriber::new(store.clone());
+    cli.transcribe(
+        &req(PathBuf::from("/tmp/a.wav"), ModelSize::Full),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let argv = read_argv(&argv_file);
+    assert!(
+        argv.contains(&store.model_dir(ModelSize::Full).to_string_lossy().to_string()),
+        "argv: {argv:?}"
+    );
+}
+
+#[test]
+fn cli_nonzero_exit_maps_to_backend_failed_with_stderr() {
+    let (_tmp, store, _argv) = setup_stub("echo 'fatal stub error' >&2\nexit 3");
+    let cli = CliTranscriber::new(store);
+    let err = cli
+        .transcribe(
+            &req(PathBuf::from("/tmp/a.wav"), ModelSize::Nano),
+            &CancelToken::new(),
+            &mut |_| {},
+        )
+        .unwrap_err();
+    match err {
+        TranscribeError::BackendFailed { exit, stderr_tail } => {
+            assert_eq!(exit, Some(3));
+            assert!(stderr_tail.contains("fatal stub error"), "tail: {stderr_tail}");
+        }
+        other => panic!("expected BackendFailed, got {other:?}"),
+    }
+}
+
+#[test]
+fn cli_empty_stdout_is_invalid_output() {
+    let (_tmp, store, _argv) = setup_stub("exit 0");
+    let cli = CliTranscriber::new(store);
+    let err = cli
+        .transcribe(
+            &req(PathBuf::from("/tmp/a.wav"), ModelSize::Nano),
+            &CancelToken::new(),
+            &mut |_| {},
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, TranscribeError::InvalidOutput(_)),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn cli_cancel_kills_sleeping_stub_promptly() {
+    let (_tmp, store, _argv) = setup_stub("exec sleep 30");
+    let cli = CliTranscriber::new(store);
+    let token = CancelToken::new();
+    let token2 = token.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = cli.transcribe(
+            &req(PathBuf::from("/tmp/a.wav"), ModelSize::Nano),
+            &token2,
+            &mut |_| {},
+        );
+        let _ = tx.send(result.map(|_| ()));
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let started = Instant::now();
+    token.cancel();
+    let result = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("transcribe must return after cancel");
+    assert!(started.elapsed() < Duration::from_secs(5), "cancel took {:?}", started.elapsed());
+    assert!(
+        matches!(result, Err(TranscribeError::Cancelled)),
+        "got {result:?}"
+    );
+}
+
+#[test]
+fn cli_word_timestamps_request_is_unsupported_not_silent() {
+    let (_tmp, store, _argv) = setup_stub("echo hi");
+    let cli = CliTranscriber::new(store);
+    let mut r = req(PathBuf::from("/tmp/a.wav"), ModelSize::Nano);
+    r.word_timestamps = true;
+    let err = cli
+        .transcribe(&r, &CancelToken::new(), &mut |_| {})
+        .unwrap_err();
+    assert!(matches!(err, TranscribeError::Unsupported(_)), "got {err:?}");
+}
+
+#[test]
+fn check_ready_missing_model_fails_before_probe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ModelStore::with_root(tmp.path().join("cache"));
+    write_executable(&store.binary_path(), "#!/bin/sh\necho ok\n");
+    // No model files at all.
+    let cli = CliTranscriber::new(store.clone());
+    let err = cli.check_ready(ModelSize::Nano, &store).unwrap_err();
+    assert!(
+        matches!(err, TranscribeError::ModelMissing { .. }),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn ffmpeg_preparer_builds_expected_argv_and_creates_wav() {
+    let tmp = tempfile::tempdir().unwrap();
+    let argv_file = tmp.path().join("ffmpeg-argv.txt");
+    let stub = tmp.path().join("fake-ffmpeg");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nfor last; do :; done\nprintf 'wav-bytes' > \"$last\"\n",
+        argv_file.display()
+    );
+    write_executable(&stub, &script);
+    let prep = FfmpegMediaPreparer::new(stub);
+    let dst = tmp.path().join("audio.wav");
+    prep.prepare(
+        Path::new("movie.mkv"),
+        &dst,
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&dst).unwrap(), b"wav-bytes");
+    let argv = read_argv(&argv_file);
+    for expected in ["-i", "movie.mkv", "-vn", "-ac", "1", "-ar", "16000", "-f", "wav"] {
+        assert!(argv.contains(&expected.to_string()), "missing {expected} in {argv:?}");
+    }
+    assert_eq!(argv.last().unwrap(), &dst.to_string_lossy().to_string());
+}

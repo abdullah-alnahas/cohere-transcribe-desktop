@@ -59,22 +59,22 @@ future context and misleads the next refactor.
 
 ## Acceptance criteria
 
-- [ ] AC1 — Freeze recorded: baseline HEAD, test/clippy/fmt status, and detector
+- [x] AC1 — Freeze recorded: baseline HEAD, test/clippy/fmt status, and detector
   inventory committed with the spec; working tree clean before any batch.
-- [ ] AC2 — Scan ledger committed (`codev/4-scan-ledger.md`): every detector finding
+- [x] AC2 (graph Cypher unusable in this dialect — grep evidence substituted, see ledger) — Scan ledger committed (`codev/4-scan-ledger.md`): every detector finding
   with file:line, kind, evidence (detector + graph callers incl. tests-only
   distinction), and classification (delete / demote / dedupe / simplify / whitelist+reason).
-- [ ] AC3 — Batches applied by category, one commit each, ≤~400 lines per commit;
+- [x] AC3 — Batches applied by category, one commit each, ≤~400 lines per commit;
   full `cargo test` green after every batch with **tests unmodified**; any failed
   batch reverted and logged, never fixed forward.
-- [ ] AC4 — No behaviour change: no observable changes to CLI output, files written,
+- [x] AC4 — No behaviour change: no observable changes to CLI output, files written,
   error messages/contracts, or serialization; no new dependencies; no new abstractions
   beyond dedup extraction; error handling nowhere weakened.
-- [ ] AC5 — Fresh-context review of the Spec 4 diff completed (or quota-disclosure +
+- [x] AC5 (fresh subagent quota-failed — disclosed fallback self-review, see review) — Fresh-context review of the Spec 4 diff completed (or quota-disclosure +
   checklist self-review recorded); findings fixed or explicitly logged as accepted.
-- [ ] AC6 — Ratchet in place: `.githooks/pre-commit` committed and enabled, failing
+- [x] AC6 — Ratchet in place: `.githooks/pre-commit` committed and enabled, failing
   on new fmt/clippy/shear/test debt; AGENTS.md end-of-session cleanup step added.
-- [ ] AC7 — Final gates green (fmt --check, clippy --all-targets, cargo test,
+- [x] AC7 — Final gates green (fmt --check, clippy --all-targets, cargo test,
   --no-default-features --lib, release build) and SPIR review written with honest
   metrics (lines/deps removed; "already lean" is an acceptable outcome). AC
   checkboxes ticked with evidence; arch/lessons routing updated if facts changed.

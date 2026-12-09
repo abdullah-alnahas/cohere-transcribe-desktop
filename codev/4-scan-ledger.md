@@ -74,3 +74,23 @@ jscpd clones:
 1. **demote+delete** — items above (visibility only + the one dead accessor + unused derive).
 2. **dedupe** — clone 1 / clone 3 if judged clearer; else record "evaluated, kept" here.
 3. **simplify** — only spots passing the simplify gate; may legitimately be empty.
+
+## Batch outcomes
+
+- **Batch 1 — visibility (`7bcf567`)**: deleted `CliTranscriber::store()`; demoted
+  9 items to `pub(crate)`; removed unused `FakeMediaPreparer` Default derive.
+  First gate FAILED on `ModelStore::check_ready` demotion (`tests/download_e2e.rs`
+  is a separate crate and uses it) → that one demotion reverted, item whitelisted.
+  Clippy then flagged 3 test-only helpers as dead in prod → `#[cfg(test)]`-gated
+  (`is_supported_code`, `is_model_complete`, `with_root_and_exe_dir`).
+  Tests byte-unmodified throughout; 63 green.
+- **Batch 2 — dedupe (`24d9272`)**: clone 3 fixed via shared
+  `ProcessOutput::ensure_success` in `childproc.rs` (CLI + ffmpeg exits).
+  Clone 1 (render SRT/VTT loops) evaluated and KEPT — two short format-specific
+  loops beat a boolean-flagged shared fn. Clone 2 whitelisted (mock fake).
+- **Batch 3 — simplify**: evaluated, NO changes. No `allow(dead_code)`/`todo!`
+  anywhere; longest fns are coherent linear cores (`update` 395 — just
+  restructured+screened in Spec 3; `run_process` 146; `ensure_binary` 134).
+  Nothing passed the behaviour-exact + strictly-clearer bar.
+- **Fresh review**: subagent quota-failed (disclosed); fallback self-review +
+  `git diff 87bbb9e..HEAD` verification — zero `tests/` or Cargo changes.

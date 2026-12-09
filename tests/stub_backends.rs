@@ -315,6 +315,21 @@ fn ffmpeg_failure_maps_to_backend_failed_with_stderr() {
 }
 
 #[test]
+fn ffmpeg_check_ready_uses_single_dash_version_flag() {
+    // Regression: ffmpeg 8.x prints its banner for `--version` but exits 8;
+    // `-version` is the documented flag and exits 0. The probe must use it.
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = tmp.path().join("fake-ffmpeg");
+    write_executable(
+        &fake,
+        "#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then exit 0; fi\nexit 8\n",
+    );
+    let prep = FfmpegMediaPreparer::new(fake);
+    prep.check_ready()
+        .expect("ffmpeg that answers -version must be considered working");
+}
+
+#[test]
 fn ffmpeg_check_ready_distinguishes_missing_and_broken() {
     let tmp = tempfile::tempdir().unwrap();
     let missing = tmp.path().join("no-such-ffmpeg");

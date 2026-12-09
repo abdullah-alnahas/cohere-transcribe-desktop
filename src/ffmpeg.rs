@@ -41,11 +41,14 @@ impl MediaPreparer for FfmpegMediaPreparer {
             find_in_path(&self.ffmpeg).ok_or_else(|| TranscribeError::BackendNotFound {
                 path: self.ffmpeg.clone(),
             })?;
+        // `-version` (single dash) is ffmpeg's documented option. `--version`
+        // prints the banner but then fails with exit 8 on ffmpeg 8.x, which
+        // used to disable transcription even though ffmpeg works.
         // 15s, not 5s: a cold or loaded machine can take a while to page in
         // ffmpeg, and a false negative here wrongly disables transcription.
         if crate::childproc::probe_ok(
             &resolved,
-            &[std::ffi::OsString::from("--version")],
+            &[std::ffi::OsString::from("-version")],
             std::time::Duration::from_secs(15),
         ) {
             Ok(())
@@ -53,7 +56,7 @@ impl MediaPreparer for FfmpegMediaPreparer {
             Err(TranscribeError::ToolBroken {
                 tool: "ffmpeg".to_string(),
                 reason: format!(
-                    "{} did not answer `--version` (set FFMPEG_BIN to a working ffmpeg)",
+                    "{} did not answer `-version` (set FFMPEG_BIN to a working ffmpeg)",
                     resolved.display()
                 ),
             })

@@ -1,25 +1,27 @@
-//! egui application (Phase 3): a thin view over the job runner.
-//! All behaviour lives in `store`/`runner`/`render`; this module only
-//! collects inputs, spawns one worker thread per job, and renders events.
+//! egui application: a thin view over the persistent job worker.
+//! All behaviour lives in `store`/`runner`/`render`/`download`; this
+//! module only collects inputs, issues worker commands, and renders
+//! the worker's event stream. No readiness probe or transcription ever
+//! runs on the GUI thread (Spec 2 AC3/AC7).
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::channel;
 use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
 
 use cohere_transcribe_desktop::cli::CliTranscriber;
-use cohere_transcribe_desktop::download::{run_download, DownloadEvent};
 use cohere_transcribe_desktop::domain::{
-    CancelToken, JobEvent, Language, MediaPreparer, ModelSize, Stage, TranscribeError,
-    Transcript, TranscriptMode, Transcriber,
+    CancelToken, Capabilities, JobId, Language, MediaPreparer, ModelSize, Stage, TranscribeError,
+    Transcriber, Transcript, TranscriptMode,
 };
+use cohere_transcribe_desktop::download::{run_download, DownloadEvent};
 use cohere_transcribe_desktop::ffmpeg::FfmpegMediaPreparer;
 use cohere_transcribe_desktop::mock::{FakeMediaPreparer, MockTranscriber};
-use cohere_transcribe_desktop::render::render_txt;
-use cohere_transcribe_desktop::runner::{JobRunner, JobSpec};
-use cohere_transcribe_desktop::store::ModelStore;
+use cohere_transcribe_desktop::render::{render_srt, render_txt, render_vtt};
+use cohere_transcribe_desktop::runner::{JobSpec, WorkerDrain, WorkerEvent, WorkerHandle};
+use cohere_transcribe_desktop::store::{model_spec, ModelStore};
 
 const MEDIA_EXTENSIONS: [&str; 13] = [
     "mp4", "mkv", "webm", "mov", "avi", "m4v", "mp3", "wav", "flac", "ogg", "m4a", "aac", "opus",
@@ -44,7 +46,8 @@ struct CompletedJob {
 
 pub struct App {
     store: ModelStore,
-    runner: JobRunner,
+    worker: WorkerHandle,
+    worker_dead: bool,
     mock_mode: bool,
 
     /// Single source of truth for the media to transcribe. Browse and
@@ -54,68 +57,89 @@ pub struct App {
     /// `"auto"` or a language code.
     lang_code: String,
     mode: TranscriptMode,
+    word_timestamps: bool,
+    capabilities: Capabilities,
 
     state: RunState,
-    rx: Option<Receiver<JobEvent>>,
-    dl_rx: Option<Receiver<DownloadEvent>>,
+    /// Monotonic job ids; `current_job` filters out stale events.
+    next_job_id: u64,
+    current_job: Option<JobId>,
+    /// Readiness for `ready.0`; `None` (or a different model) = checking.
+    ready: Option<(ModelSize, Result<(), TranscribeError>)>,
+    dl_rx: Option<std::sync::mpsc::Receiver<DownloadEvent>>,
     dl_cancel: Option<CancelToken>,
     logs: Vec<String>,
     completed: Option<CompletedJob>,
     /// Source of the job currently running; becomes `CompletedJob.source`.
     pending_source: Option<PathBuf>,
-    /// Second click on Save confirms overwriting an existing output file.
-    confirm_overwrite: bool,
+    /// Output path a second Save click would overwrite (confirmation).
+    confirm_target: Option<PathBuf>,
     notice: Option<String>,
     error: Option<String>,
-
-    ready: Result<(), TranscribeError>,
 }
 
 impl App {
     pub fn new() -> Self {
         let store = ModelStore::new();
         let mock_mode = std::env::var("COHERE_TRANSCRIBE_MOCK").is_ok_and(|v| v == "1");
-        let runner = if mock_mode {
-            let preparer: Arc<dyn MediaPreparer> = Arc::new(FakeMediaPreparer);
-            let transcriber: Arc<dyn Transcriber> = Arc::new(MockTranscriber::default());
-            JobRunner::new(preparer, transcriber)
-        } else {
-            let preparer: Arc<dyn MediaPreparer> =
-                Arc::new(FfmpegMediaPreparer::from_store(&store));
-            let transcriber: Arc<dyn Transcriber> =
-                Arc::new(CliTranscriber::new(store.clone()));
-            JobRunner::new(preparer, transcriber)
-        };
+        // The factory runs inside the worker thread (Spec 2 AC7): the
+        // GUI never owns a backend instance.
+        let factory_store = store.clone();
+        let worker = WorkerHandle::spawn(move || {
+            if mock_mode {
+                let preparer: Arc<dyn MediaPreparer> = Arc::new(FakeMediaPreparer);
+                let transcriber: Arc<dyn Transcriber> = Arc::new(MockTranscriber::default());
+                (preparer, transcriber)
+            } else {
+                let preparer: Arc<dyn MediaPreparer> =
+                    Arc::new(FfmpegMediaPreparer::from_store(&factory_store));
+                let transcriber: Arc<dyn Transcriber> =
+                    Arc::new(CliTranscriber::new(factory_store.clone()));
+                (preparer, transcriber)
+            }
+        });
         let mut app = Self {
             store,
-            runner,
+            worker,
+            worker_dead: false,
             mock_mode,
             path_text: String::new(),
             model: ModelSize::default(),
             lang_code: "auto".to_string(),
             mode: TranscriptMode::default(),
+            word_timestamps: false,
+            capabilities: Capabilities::default(),
             state: RunState::Idle,
-            rx: None,
+            next_job_id: 0,
+            current_job: None,
+            ready: None,
             dl_rx: None,
             dl_cancel: None,
             logs: Vec::new(),
             completed: None,
             pending_source: None,
-            confirm_overwrite: false,
+            confirm_target: None,
             notice: None,
             error: None,
-            ready: Ok(()),
         };
         app.refresh_ready();
+        app.worker.capabilities();
         app
     }
 
+    /// Ask the worker to re-check readiness for the selected model.
+    /// Runs off the GUI thread; the result arrives as a `Ready` event.
     fn refresh_ready(&mut self) {
-        if self.mock_mode {
-            self.ready = Ok(());
-            return;
-        }
-        self.ready = self.runner.check_ready(self.model, &self.store);
+        self.ready = None;
+        self.worker.check_ready(self.model);
+    }
+
+    fn ready_pending(&self) -> bool {
+        !matches!(&self.ready, Some((m, _)) if *m == self.model)
+    }
+
+    fn ready_ok(&self) -> bool {
+        matches!(&self.ready, Some((m, Ok(()))) if *m == self.model)
     }
 
     fn selected_media(&self) -> Option<PathBuf> {
@@ -126,16 +150,25 @@ impl App {
         matches!(self.state, RunState::Running { .. })
     }
 
+    fn is_downloading(&self) -> bool {
+        self.dl_rx.is_some()
+    }
+
+    fn is_busy(&self) -> bool {
+        self.is_running() || self.is_downloading()
+    }
+
     fn start_job(&mut self) {
         let Some(media) = self.selected_media() else {
             self.error = Some("Choose a video or audio file first.".to_string());
+            self.notice = None;
             return;
         };
-        if self.ready.is_err() {
+        if !self.ready_ok() {
             self.refresh_ready();
-            if self.ready.is_err() {
-                return;
-            }
+            self.notice = Some("Checking readiness first…".to_string());
+            self.error = None;
+            return;
         }
         let language = if self.lang_code == "auto" {
             Language::Auto
@@ -148,22 +181,20 @@ impl App {
             model: self.model,
             language,
             mode: self.mode,
+            word_timestamps: self.word_timestamps && self.capabilities.word_timestamps,
         };
-        let (tx, rx) = channel();
+        self.next_job_id += 1;
+        let job_id = JobId(self.next_job_id);
+        self.current_job = Some(job_id);
         let cancel = CancelToken::new();
-        let runner = self.runner.clone();
-        let worker_cancel = cancel.clone();
-        std::thread::spawn(move || {
-            runner.run(&spec, &worker_cancel, &tx);
-        });
+        self.worker.transcribe(job_id, spec, cancel.clone());
         self.state = RunState::Running {
             cancel,
             stage: Some(Stage::ExtractingAudio),
         };
-        self.rx = Some(rx);
         self.logs.clear();
         self.completed = None;
-        self.confirm_overwrite = false;
+        self.confirm_target = None;
         self.notice = None;
         self.error = None;
     }
@@ -172,10 +203,6 @@ impl App {
         if let RunState::Running { cancel, .. } = &self.state {
             cancel.cancel();
         }
-    }
-
-    fn is_downloading(&self) -> bool {
-        self.dl_rx.is_some()
     }
 
     fn start_download(&mut self) {
@@ -231,58 +258,103 @@ impl App {
         }
     }
 
-    fn drain_events(&mut self) {
-        let events: Vec<JobEvent> = match &self.rx {
-            Some(rx) => rx.try_iter().collect(),
-            None => return,
+    fn drain_worker(&mut self) {
+        if self.worker_dead {
+            return;
+        }
+        let events = match self.worker.try_drain() {
+            WorkerDrain::Events(events) => events,
+            WorkerDrain::Disconnected(_partial) => {
+                // Worker thread died (Spec 2 AC3): never wedge in
+                // "Running" — reset to Idle with a visible error.
+                self.worker_dead = true;
+                if self.is_running() {
+                    self.state = RunState::Idle;
+                    self.current_job = None;
+                    self.pending_source = None;
+                    self.error = Some(
+                        "The transcription worker exited unexpectedly. Restart the app."
+                            .to_string(),
+                    );
+                    self.notice = None;
+                }
+                if self.ready_pending() {
+                    self.ready = Some((
+                        self.model,
+                        Err(TranscribeError::Io(
+                            "worker exited during readiness check".to_string(),
+                        )),
+                    ));
+                }
+                return;
+            }
         };
-        let mut finished = false;
         for event in events {
             match event {
-                JobEvent::Stage(stage) => {
-                    if let RunState::Running { stage: s, .. } = &mut self.state {
-                        *s = Some(stage);
+                WorkerEvent::Stage { job_id, stage } => {
+                    if Some(job_id) == self.current_job {
+                        if let RunState::Running { stage: s, .. } = &mut self.state {
+                            *s = Some(stage);
+                        }
                     }
                 }
-                JobEvent::Log(line) => {
-                    self.logs.push(line);
-                    if self.logs.len() > 500 {
-                        let overflow = self.logs.len() - 500;
-                        self.logs.drain(0..overflow);
+                WorkerEvent::Log { job_id, line } => {
+                    if Some(job_id) == self.current_job {
+                        self.logs.push(line);
+                        if self.logs.len() > 500 {
+                            let overflow = self.logs.len() - 500;
+                            self.logs.drain(0..overflow);
+                        }
                     }
                 }
-                JobEvent::Completed(Ok(transcript)) => {
-                    if let Some(source) = self.pending_source.take() {
-                        self.completed = Some(CompletedJob { source, transcript });
+                WorkerEvent::Completed { job_id, result } => {
+                    if Some(job_id) != self.current_job {
+                        continue;
                     }
-                    self.confirm_overwrite = false;
-                    finished = true;
+                    self.current_job = None;
+                    match result {
+                        Ok(transcript) => {
+                            if let Some(source) = self.pending_source.take() {
+                                self.completed = Some(CompletedJob { source, transcript });
+                            }
+                            self.confirm_target = None;
+                        }
+                        Err(TranscribeError::Cancelled) => {
+                            self.notice = Some("Cancelled.".to_string());
+                            self.pending_source = None;
+                        }
+                        Err(e) => {
+                            self.error = Some(e.to_string());
+                            self.notice = None;
+                            self.pending_source = None;
+                        }
+                    }
+                    self.state = RunState::Idle;
                 }
-                JobEvent::Completed(Err(TranscribeError::Cancelled)) => {
-                    self.notice = Some("Cancelled.".to_string());
-                    finished = true;
+                WorkerEvent::Ready { model, result } => {
+                    if model == self.model {
+                        self.ready = Some((model, result));
+                    }
                 }
-                JobEvent::Completed(Err(e)) => {
-                    self.error = Some(e.to_string());
-                    finished = true;
+                WorkerEvent::Capabilities(caps) => {
+                    self.capabilities = caps;
+                    if !caps.word_timestamps {
+                        self.word_timestamps = false;
+                    }
                 }
             }
         }
-        if finished {
-            self.state = RunState::Idle;
-            self.rx = None;
-        }
     }
 
-    /// Save the completed job's transcript next to *its own* source file.
-    /// If the target exists, the first click arms `confirm_overwrite` and
-    /// asks; only a second, confirmed click writes.
-    fn save_transcript(&mut self) {
+    /// Save the completed job in `ext` format next to *its own* source
+    /// file. Existing target requires a confirming second click.
+    fn save_completed(&mut self, ext: &str) {
         let Some(done) = &self.completed else { return };
-        let target = dest_for(&done.source, "txt");
-        match save_decision(&target, self.confirm_overwrite) {
+        let target = dest_for(&done.source, ext);
+        let confirmed = self.confirm_target.as_deref() == Some(target.as_path());
+        match save_decision(&target, confirmed) {
             SaveDecision::NeedsConfirm => {
-                self.confirm_overwrite = true;
+                self.confirm_target = Some(target.clone());
                 self.notice = Some(format!(
                     "{} already exists — click Save again to overwrite it.",
                     target.display()
@@ -290,20 +362,35 @@ impl App {
                 self.error = None;
             }
             SaveDecision::Write => {
-                let body = render_txt(&done.transcript);
+                let body = match ext {
+                    "srt" => render_srt(&done.transcript),
+                    "vtt" => render_vtt(&done.transcript),
+                    _ => render_txt(&done.transcript),
+                };
                 match std::fs::write(&target, body) {
                     Ok(()) => {
-                        self.confirm_overwrite = false;
-                        self.notice =
-                            Some(format!("Saved transcript to {}", target.display()));
+                        self.confirm_target = None;
+                        self.notice = Some(format!("Saved .{ext} to {}", target.display()));
                         self.error = None;
                     }
                     Err(e) => {
-                        self.error =
-                            Some(format!("Could not save {}: {e}", target.display()));
+                        self.error = Some(format!("Could not save {}: {e}", target.display()));
+                        self.notice = None;
                     }
                 }
             }
+        }
+    }
+
+    fn save_label(&self, ext: &str) -> String {
+        let armed = match (&self.completed, &self.confirm_target) {
+            (Some(done), Some(target)) => target == &dest_for(&done.source, ext),
+            _ => false,
+        };
+        if armed {
+            "💾 Click again to overwrite".to_string()
+        } else {
+            format!("💾 Save .{ext}")
         }
     }
 }
@@ -338,8 +425,30 @@ fn save_decision(dest: &Path, confirmed: bool) -> SaveDecision {
     }
 }
 
+/// Download size + approximate RAM cost of a model, from the pinned
+/// manifest (Spec 2 AC9: the Full model's cost is visible before the
+/// user commits to a 4.3 GB download).
+fn model_cost_text(size: ModelSize) -> String {
+    let total: u64 = model_spec(size).files.iter().map(|f| f.size).sum();
+    let gb = total as f64 / 1_000_000_000.0;
+    let ram = match size {
+        ModelSize::Nano => "~4 GB RAM",
+        ModelSize::Full => "~13 GB RAM",
+    };
+    format!("{gb:.1} GB download · {ram}")
+}
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Window closing (Spec 2 AC3): cancel in-flight work instead of
+        // orphaning child processes, then ask the worker to stop.
+        self.cancel_job();
+        if let Some(c) = &self.dl_cancel {
+            c.cancel();
+        }
+        self.worker.shutdown();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Drag-and-drop a media file anywhere onto the window.
         let dropped: Vec<PathBuf> = ctx.input(|i| {
@@ -353,13 +462,14 @@ impl eframe::App for App {
             self.path_text = first.to_string_lossy().to_string();
         }
 
-        self.drain_events();
+        self.drain_worker();
         self.drain_downloads();
-        if self.is_running() || self.is_downloading() {
+        if self.is_busy() || self.ready_pending() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
 
         egui::CentralPanel::default().show(ctx, |ui| {
+            let busy = self.is_busy();
             ui.heading("Cohere Transcribe — video to text (local)");
             if self.mock_mode {
                 ui.label("⚠ Mock mode (COHERE_TRANSCRIBE_MOCK=1): no real transcription.");
@@ -368,7 +478,10 @@ impl eframe::App for App {
 
             // --- File row ---
             ui.horizontal(|ui| {
-                if ui.button("Browse…").clicked() {
+                if ui
+                    .add_enabled(!busy, egui::Button::new("Browse…"))
+                    .clicked()
+                {
                     let picked = rfd::FileDialog::new()
                         .add_filter("Media files", &MEDIA_EXTENSIONS)
                         .pick_file();
@@ -379,76 +492,103 @@ impl eframe::App for App {
                         }
                         None => {
                             self.notice = Some("No file chosen.".to_string());
+                            self.error = None;
                         }
                     }
                 }
                 ui.label("File (or drop it onto this window):");
             });
-            ui.add(
+            ui.add_enabled(
+                !busy,
                 egui::TextEdit::singleline(&mut self.path_text)
                     .desired_width(f32::INFINITY)
                     .hint_text("/path/to/video.mp4"),
             );
             ui.add_space(6.0);
 
-            // --- Options row ---
-            ui.horizontal(|ui| {
-                egui::ComboBox::from_label("Model")
-                    .selected_text(self.model.label())
-                    .show_ui(ui, |ui| {
-                        let changed = ui
-                            .selectable_value(
-                                &mut self.model,
-                                ModelSize::Nano,
-                                ModelSize::Nano.label(),
-                            )
-                            .changed()
-                            || ui
+            // --- Options row (disabled while busy, Spec 2 AC9) ---
+            ui.add_enabled_ui(!busy, |ui| {
+                ui.horizontal(|ui| {
+                    let mut model_changed = false;
+                    egui::ComboBox::from_label("Model")
+                        .selected_text(self.model.label())
+                        .show_ui(ui, |ui| {
+                            model_changed |= ui
+                                .selectable_value(
+                                    &mut self.model,
+                                    ModelSize::Nano,
+                                    ModelSize::Nano.label(),
+                                )
+                                .changed();
+                            model_changed |= ui
                                 .selectable_value(
                                     &mut self.model,
                                     ModelSize::Full,
                                     ModelSize::Full.label(),
                                 )
                                 .changed();
-                        if changed {
-                            self.refresh_ready();
-                        }
-                    });
+                        });
+                    if model_changed {
+                        self.refresh_ready();
+                    }
 
-                egui::ComboBox::from_label("Language")
-                    .selected_text(if self.lang_code == "auto" {
-                        "Auto-detect".to_string()
-                    } else {
-                        self.lang_code.clone()
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut self.lang_code,
-                            "auto".to_string(),
-                            "Auto-detect",
-                        );
-                        for code in Language::SUPPORTED {
-                            ui.selectable_value(&mut self.lang_code, code.to_string(), code);
-                        }
-                    });
+                    egui::ComboBox::from_label("Language")
+                        .selected_text(if self.lang_code == "auto" {
+                            "Auto-detect".to_string()
+                        } else {
+                            self.lang_code.clone()
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.lang_code,
+                                "auto".to_string(),
+                                "Auto-detect",
+                            );
+                            for code in Language::SUPPORTED {
+                                ui.selectable_value(&mut self.lang_code, code.to_string(), code);
+                            }
+                        });
 
-                egui::ComboBox::from_label("Mode")
-                    .selected_text(match self.mode {
-                        TranscriptMode::Verbatim => "Verbatim",
-                        TranscriptMode::Clean => "Clean",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut self.mode,
-                            TranscriptMode::Verbatim,
-                            "Verbatim",
+                    egui::ComboBox::from_label("Mode")
+                        .selected_text(match self.mode {
+                            TranscriptMode::Verbatim => "Verbatim",
+                            TranscriptMode::Clean => "Clean",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.mode,
+                                TranscriptMode::Verbatim,
+                                "Verbatim",
+                            );
+                            ui.selectable_value(&mut self.mode, TranscriptMode::Clean, "Clean");
+                        });
+
+                    let wt_enabled = self.capabilities.word_timestamps;
+                    let wt = ui.add_enabled(
+                        wt_enabled,
+                        egui::Checkbox::new(&mut self.word_timestamps, "Word timestamps"),
+                    );
+                    if !wt_enabled {
+                        wt.on_hover_text(
+                            "This backend does not report word timestamps; \
+                             subtitle files fall back to plain-text cues.",
                         );
-                        ui.selectable_value(&mut self.mode, TranscriptMode::Clean, "Clean");
-                    });
+                    }
+                });
             });
+            ui.label(format!(
+                "{} model: {}",
+                self.model.dir_name(),
+                model_cost_text(self.model)
+            ));
 
             // --- Readiness / errors ---
-            if let Err(e) = &self.ready {
+            if self.ready_pending() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Checking readiness…");
+                });
+            } else if let Some((_, Err(e))) = &self.ready {
                 ui.add_space(4.0);
                 ui.colored_label(
                     egui::Color32::RED,
@@ -470,19 +610,18 @@ impl eframe::App for App {
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(
-                                !self.is_downloading() && !self.is_running(),
+                                !busy,
                                 egui::Button::new(format!(
-                                    "⬇ Download missing pieces ({} model)",
-                                    self.model.dir_name()
+                                    "⬇ Download missing pieces ({} model, {})",
+                                    self.model.dir_name(),
+                                    model_cost_text(self.model)
                                 )),
                             )
                             .clicked()
                         {
                             self.start_download();
                         }
-                        if self.is_downloading()
-                            && ui.button("■ Cancel download").clicked()
-                        {
+                        if self.is_downloading() && ui.button("■ Cancel download").clicked() {
                             if let Some(c) = &self.dl_cancel {
                                 c.cancel();
                             }
@@ -490,10 +629,10 @@ impl eframe::App for App {
                     });
                 }
             }
+            // Exactly one banner at a time (Spec 2 AC9): error wins.
             if let Some(err) = &self.error {
                 ui.colored_label(egui::Color32::RED, err);
-            }
-            if let Some(note) = &self.notice {
+            } else if let Some(note) = &self.notice {
                 ui.colored_label(egui::Color32::GREEN, note);
             }
 
@@ -501,9 +640,10 @@ impl eframe::App for App {
 
             // --- Action row ---
             ui.horizontal(|ui| {
-                let can_start = !self.is_running()
-                    && self.ready.is_ok()
-                    && self.selected_media().is_some();
+                if self.is_busy() {
+                    ui.spinner();
+                }
+                let can_start = !busy && self.ready_ok() && self.selected_media().is_some();
                 if ui
                     .add_enabled(can_start, egui::Button::new("▶ Transcribe"))
                     .clicked()
@@ -517,16 +657,13 @@ impl eframe::App for App {
                     self.cancel_job();
                 }
                 let can_save = !self.is_running() && self.completed.is_some();
-                let save_label = if self.confirm_overwrite {
-                    "💾 Click again to overwrite"
-                } else {
-                    "💾 Save .txt"
-                };
-                if ui
-                    .add_enabled(can_save, egui::Button::new(save_label))
-                    .clicked()
-                {
-                    self.save_transcript();
+                for ext in ["txt", "srt", "vtt"] {
+                    if ui
+                        .add_enabled(can_save, egui::Button::new(self.save_label(ext)))
+                        .clicked()
+                    {
+                        self.save_completed(ext);
+                    }
                 }
                 if let RunState::Running { stage, .. } = &self.state {
                     ui.label(stage.as_ref().map(stage_label).unwrap_or_default());
@@ -538,9 +675,7 @@ impl eframe::App for App {
             // --- Transcript ---
             ui.horizontal(|ui| {
                 ui.label("Transcript:");
-                if self.completed.is_some()
-                    && ui.button("Copy").clicked()
-                {
+                if self.completed.is_some() && ui.button("Copy").clicked() {
                     let text = self
                         .completed
                         .as_ref()
@@ -558,9 +693,7 @@ impl eframe::App for App {
                     match &self.completed {
                         Some(done) => {
                             // Honestly read-only: selectable text, no fake editor.
-                            ui.add(
-                                egui::Label::new(&done.transcript.text).selectable(true),
-                            );
+                            ui.add(egui::Label::new(&done.transcript.text).selectable(true));
                         }
                         None => {
                             ui.label("(nothing transcribed yet)");
@@ -570,11 +703,12 @@ impl eframe::App for App {
 
             ui.add_space(4.0);
 
-            // --- Log ---
+            // --- Log (sticks to bottom, Spec 2 AC9) ---
             ui.label("Log:");
             egui::ScrollArea::vertical()
                 .id_salt("log")
                 .max_height(140.0)
+                .stick_to_bottom(true)
                 .show(ui, |ui| {
                     for line in &self.logs {
                         ui.label(line);
@@ -618,7 +752,10 @@ mod tests {
             Some(PathBuf::from("/videos/typed.mp4"))
         );
         assert_eq!(effective_source("   "), None);
-        assert_eq!(effective_source("  /a/b.mkv "), Some(PathBuf::from("/a/b.mkv")));
+        assert_eq!(
+            effective_source("  /a/b.mkv "),
+            Some(PathBuf::from("/a/b.mkv"))
+        );
     }
 
     #[test]
@@ -630,6 +767,10 @@ mod tests {
             dest_for(&job_source, "txt"),
             PathBuf::from("/media/lecture.txt")
         );
+        assert_eq!(
+            dest_for(&job_source, "srt"),
+            PathBuf::from("/media/lecture.srt")
+        );
     }
 
     #[test]
@@ -640,5 +781,14 @@ mod tests {
         std::fs::write(&dest, b"x").unwrap();
         assert_eq!(save_decision(&dest, false), SaveDecision::NeedsConfirm);
         assert_eq!(save_decision(&dest, true), SaveDecision::Write);
+    }
+
+    #[test]
+    fn model_cost_text_shows_download_size() {
+        let nano = model_cost_text(ModelSize::Nano);
+        let full = model_cost_text(ModelSize::Full);
+        assert!(nano.starts_with("0.9 GB"), "{nano}");
+        assert!(full.starts_with("4.3 GB"), "{full}");
+        assert!(full.contains("13 GB RAM"), "{full}");
     }
 }

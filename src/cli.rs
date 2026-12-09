@@ -9,9 +9,11 @@
 use std::ffi::OsString;
 
 use crate::childproc::{probe_ok, run_process};
+use std::time::Duration;
+
 use crate::domain::{
     CancelToken, Capabilities, JobEvent, ModelSize, ProgressSink, Stage, TranscribeError,
-    TranscribeRequest, Transcriber, Transcript,
+    TranscribeRequest, Transcriber, Transcript, Word,
 };
 use crate::store::ModelStore;
 
@@ -39,7 +41,11 @@ impl CliTranscriber {
         }
         // Bounded probe (Spec 2 AC3): a hung binary can no longer wedge
         // readiness forever.
-        if probe_ok(&bin, &[OsString::from("--help")], std::time::Duration::from_secs(10)) {
+        if probe_ok(
+            &bin,
+            &[OsString::from("--help")],
+            std::time::Duration::from_secs(10),
+        ) {
             Ok(())
         } else {
             Err(TranscribeError::BackendFailed {
@@ -61,16 +67,19 @@ impl Default for CliTranscriber {
 
 impl Transcriber for CliTranscriber {
     fn capabilities(&self) -> Capabilities {
-        // v1 CLI usage is plain-text only; structured output is a
-        // future backend (or a future CLI parsing mode).
-        Capabilities::default()
+        // The pinned CLI prints per-word `start end word` lines with
+        // `--word-timestamps` (probed 2026-12-10, Spec 2 AC8). It has no
+        // segment/diarization output, so `segments` stays false.
+        Capabilities {
+            word_timestamps: true,
+            segments: false,
+        }
     }
 
-    fn check_ready(&self, model: ModelSize, store: &ModelStore) -> Result<(), TranscribeError> {
-        // `store` is the caller's store; normally identical to ours.
-        store.check_ready(model)?;
-        // Probe *our* resolved binary — when stores differ (tests), ours wins.
-        let _ = store;
+    fn check_ready(&self, model: ModelSize) -> Result<(), TranscribeError> {
+        // Backend-owned readiness (Spec 2 AC7): our own store is the only
+        // one that matters — no caller-supplied dual-store parameter.
+        self.store.check_ready(model)?;
         self.probe_binary()
     }
 
@@ -80,25 +89,23 @@ impl Transcriber for CliTranscriber {
         cancel: &CancelToken,
         emit: ProgressSink<'_>,
     ) -> Result<Transcript, TranscribeError> {
-        if req.word_timestamps {
-            return Err(TranscribeError::Unsupported(
-                "word timestamps (CLI backend v1)",
-            ));
-        }
         self.store.check_ready(req.model)?;
         emit(JobEvent::Stage(Stage::Transcribing));
 
         let bin = self.store.binary_path();
         let model_dir = self.store.model_dir(req.model);
-        let args: Vec<OsString> = vec![
+        let mut args: Vec<OsString> = vec![
             "-m".into(),
             model_dir.as_os_str().to_os_string(),
             "--language".into(),
             req.language.as_cli_arg().into(),
             "--transcript-mode".into(),
             req.mode.as_cli_arg().into(),
-            req.wav_path.as_os_str().to_os_string(),
         ];
+        if req.word_timestamps {
+            args.push("--word-timestamps".into());
+        }
+        args.push(req.wav_path.as_os_str().to_os_string());
         let out = run_process(&bin, &args, cancel, &mut |line| {
             emit(JobEvent::Log(line));
         })?;
@@ -111,13 +118,118 @@ impl Transcriber for CliTranscriber {
                 });
             }
         }
-        let text = out.stdout.trim().to_string();
-        if text.is_empty() {
+        let transcript = parse_cli_output(&out.stdout, req.model, req.word_timestamps)?;
+        if transcript.text.is_empty() {
             return Err(TranscribeError::InvalidOutput(
                 "backend exited successfully but produced no transcript text".to_string(),
             ));
         }
         emit(JobEvent::Stage(Stage::Done));
-        Ok(Transcript::plain(text, req.model))
+        Ok(transcript)
+    }
+}
+
+/// Parse CLI stdout.
+///
+/// Without timestamps this is the trimmed transcript text. With
+/// `--word-timestamps` the pinned binary prints the transcript lines
+/// first, then one line per word: `<start_secs> <end_secs> <word...>`
+/// (word text may itself contain spaces). Lines before the first word
+/// line form the transcript text; word lines become `Word`s with
+/// `speaker: None` (the CLI does no diarization).
+pub fn parse_cli_output(
+    stdout: &str,
+    model: ModelSize,
+    word_timestamps: bool,
+) -> Result<Transcript, TranscribeError> {
+    if !word_timestamps {
+        return Ok(Transcript::plain(stdout.trim().to_string(), model));
+    }
+    let mut text_lines: Vec<&str> = Vec::new();
+    let mut words: Vec<Word> = Vec::new();
+    for line in stdout.lines() {
+        if let Some(word) = parse_word_line(line) {
+            words.push(word);
+        } else if words.is_empty() {
+            text_lines.push(line);
+        }
+        // Non-word lines after word lines start are ignored: the probed
+        // format never produces them, and the transcript text is already
+        // complete by then.
+    }
+    let text = text_lines.join("\n").trim().to_string();
+    let mut transcript = Transcript::plain(text, model);
+    transcript.words = Some(words);
+    Ok(transcript)
+}
+
+/// One `--word-timestamps` output line: two leading float seconds then the
+/// word (the rest of the line). Returns `None` for transcript text lines.
+fn parse_word_line(line: &str) -> Option<Word> {
+    let mut tokens = line.split_whitespace();
+    let start: f64 = tokens.next()?.parse().ok()?;
+    let end: f64 = tokens.next()?.parse().ok()?;
+    let word = tokens.collect::<Vec<_>>().join(" ");
+    if word.is_empty() || !start.is_finite() || !end.is_finite() || end < start {
+        return None;
+    }
+    Some(Word {
+        text: word,
+        start: Duration::from_secs_f64(start),
+        end: Duration::from_secs_f64(end),
+        speaker: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_output_is_trimmed_text() {
+        let tr = parse_cli_output("  hello world \n", ModelSize::Nano, false).unwrap();
+        assert_eq!(tr.text, "hello world");
+        assert!(tr.words.is_none());
+    }
+
+    #[test]
+    fn word_timestamp_output_parses_text_and_words() {
+        // Fixture shape probed from the real binary (Spec 2, 2026-12-10):
+        // transcript line, then `start end word` lines.
+        let stdout = [
+            "The quick brown fox jumps over the lazy dog.",
+            "   0.41    0.52  The",
+            "   0.52    0.80  quick",
+            "   3.13    3.65  dog.",
+            "",
+        ]
+        .join("\n");
+        let tr = parse_cli_output(&stdout, ModelSize::Nano, true).unwrap();
+        assert_eq!(tr.text, "The quick brown fox jumps over the lazy dog.");
+        let words = tr.words.as_ref().unwrap();
+        assert_eq!(words.len(), 3);
+        assert_eq!(words[0].text, "The");
+        assert_eq!(words[0].start, Duration::from_millis(410));
+        assert_eq!(words[0].end, Duration::from_millis(520));
+        assert_eq!(words[2].text, "dog.");
+        assert_eq!(words[2].end, Duration::from_millis(3650));
+        assert!(words.iter().all(|w| w.speaker.is_none()));
+    }
+
+    #[test]
+    fn word_lines_may_contain_spaces_and_follow_multiline_text() {
+        let stdout = "first line\nsecond line\n1.00 2.50 New York\n";
+        let tr = parse_cli_output(stdout, ModelSize::Full, true).unwrap();
+        assert_eq!(tr.text, "first line\nsecond line");
+        let words = tr.words.as_ref().unwrap();
+        assert_eq!(words[0].text, "New York");
+        assert_eq!(tr.model_used, ModelSize::Full);
+    }
+
+    #[test]
+    fn capabilities_advertise_word_timestamps_honestly() {
+        let cli = CliTranscriber::default();
+        assert!(cli.capabilities().word_timestamps);
+        assert!(!cli.capabilities().segments);
     }
 }

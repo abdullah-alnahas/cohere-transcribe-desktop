@@ -7,8 +7,8 @@
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Which cached Cohere Transcribe 2.0 weights to use. Nano is the default;
@@ -20,26 +20,51 @@ pub enum ModelSize {
     Full,
 }
 
+/// Manifest descriptor for one downloadable model (Spec 2 AC7): identity,
+/// display label, cache dir name, and upstream repo. The pinned revision
+/// and per-file sizes/hashes live with the store's `ModelSpec`, which
+/// references this descriptor — adding a model means adding a descriptor
+/// and a spec, not editing scattered match arms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModelDescriptor {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub dir_name: &'static str,
+    pub hf_repo: &'static str,
+}
+
+pub const NANO_DESCRIPTOR: ModelDescriptor = ModelDescriptor {
+    id: "cohere-transcribe-2.0-nano",
+    label: "Nano (0.45B, default)",
+    dir_name: "nano",
+    hf_repo: "CohereLabs/cohere-transcribe-2.0-nano",
+};
+
+pub const FULL_DESCRIPTOR: ModelDescriptor = ModelDescriptor {
+    id: "cohere-transcribe-2.0",
+    label: "Full (2B)",
+    dir_name: "full",
+    hf_repo: "CohereLabs/cohere-transcribe-2.0",
+};
+
 impl ModelSize {
-    pub fn dir_name(self) -> &'static str {
+    pub fn descriptor(self) -> &'static ModelDescriptor {
         match self {
-            ModelSize::Nano => "nano",
-            ModelSize::Full => "full",
+            ModelSize::Nano => &NANO_DESCRIPTOR,
+            ModelSize::Full => &FULL_DESCRIPTOR,
         }
+    }
+
+    pub fn dir_name(self) -> &'static str {
+        self.descriptor().dir_name
     }
 
     pub fn hf_repo(self) -> &'static str {
-        match self {
-            ModelSize::Nano => "CohereLabs/cohere-transcribe-2.0-nano",
-            ModelSize::Full => "CohereLabs/cohere-transcribe-2.0",
-        }
+        self.descriptor().hf_repo
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            ModelSize::Nano => "Nano (0.45B, default)",
-            ModelSize::Full => "Full (2B)",
-        }
+        self.descriptor().label
     }
 }
 
@@ -103,8 +128,8 @@ pub struct TranscribeRequest {
     pub model: ModelSize,
     pub language: Language,
     pub mode: TranscriptMode,
-    /// Reserved for structured-output backends; v1 always requests `false`.
-    /// Backends that cannot honour a `true` request return
+    /// Request per-word timestamps. Backends advertise support via
+    /// [`Capabilities`]; one that cannot honour a `true` request returns
     /// [`TranscribeError::Unsupported`] instead of silently dropping data.
     pub word_timestamps: bool,
 }
@@ -127,6 +152,9 @@ pub struct Word {
     pub text: String,
     pub start: Duration,
     pub end: Duration,
+    /// Diarization speaker label when the backend provides one;
+    /// `None` for the CLI backend (Spec 2 AC8).
+    pub speaker: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -181,7 +209,14 @@ pub enum Stage {
     Done,
 }
 
-/// Events flowing from the job worker to the GUI over an mpsc channel.
+/// Monotonic id tagging every event of one job on the worker->GUI stream,
+/// so stale events from a previous job can never be mistaken for the
+/// current one (Spec 2 AC7).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct JobId(pub u64);
+
+/// Events flowing from a backend to the job runner (internal stream).
+/// The runner tags these with a [`JobId`] when forwarding to the GUI.
 #[derive(Clone, Debug)]
 pub enum JobEvent {
     Stage(Stage),
@@ -195,7 +230,9 @@ pub enum TranscribeError {
     Cancelled,
     /// Requested feature not available in this backend (never silently dropped).
     Unsupported(&'static str),
-    BackendNotFound { path: PathBuf },
+    BackendNotFound {
+        path: PathBuf,
+    },
     BackendFailed {
         exit: Option<i32>,
         stderr_tail: String,
@@ -300,11 +337,7 @@ pub trait Transcriber: Send + Sync {
 
     /// Verify everything this backend needs at runtime (binary, libraries,
     /// model files for `model`) exists. Called before enabling Transcribe.
-    fn check_ready(
-        &self,
-        model: ModelSize,
-        store: &crate::store::ModelStore,
-    ) -> Result<(), TranscribeError>;
+    fn check_ready(&self, model: ModelSize) -> Result<(), TranscribeError>;
 
     /// Blocking transcription of `req.wav_path`. Emits `JobEvent`s via
     /// `emit`; polls `cancel` and aborts promptly when set.
@@ -342,6 +375,18 @@ mod tests {
         let clone = t.clone();
         clone.cancel();
         assert!(t.is_cancelled());
+    }
+
+    #[test]
+    fn model_descriptors_are_distinct_and_consistent() {
+        let nano = ModelSize::Nano.descriptor();
+        let full = ModelSize::Full.descriptor();
+        assert_ne!(nano.id, full.id);
+        assert_ne!(nano.dir_name, full.dir_name);
+        assert_ne!(nano.hf_repo, full.hf_repo);
+        assert_eq!(ModelSize::Nano.label(), nano.label);
+        assert_eq!(ModelSize::Full.dir_name(), full.dir_name);
+        assert_eq!(ModelSize::Nano.hf_repo(), nano.hf_repo);
     }
 
     #[test]

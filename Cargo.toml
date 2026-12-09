@@ -5,9 +5,19 @@ edition = "2021"
 description = "Simple local desktop app: pick a video, transcribe it with Cohere Transcribe 2.0 (Nano default / Full selectable)."
 license = "Apache-2.0"
 
+[features]
+# GUI deps are optional so the library builds headless (`--no-default-features`)
+# for servers/CI; the desktop binary requires the `gui` feature (Spec 2).
+default = ["gui"]
+gui = ["dep:eframe", "dep:rfd"]
+
+[[bin]]
+name = "cohere-transcribe-desktop"
+required-features = ["gui"]
+
 [dependencies]
-eframe = "0.29"
-rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
+eframe = { version = "0.29", optional = true }
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"], optional = true }
 sha2 = "0.11.3"
 tempfile = "3"
 ureq = { version = "2", features = ["tls"] }

@@ -115,7 +115,7 @@ fresh-cache download e2e re-run before the final phase commit.
              "platform cache dirs (LOCALAPPDATA/Library Caches/XDG)", "CREATE_NO_WINDOW + windows_subsystem",
              "per-OS ETXTBSY", "zip symlink reconstruction", "cfg(unix) stub tests", "rename-over-existing"],
    "acs": ["AC6"]},
-  {"phase": 4, "name": "seams", "status": "pending",
+  {"phase": 4, "name": "seams", "status": "completed",
    "scope": ["JobId on events", "persistent worker + factory + command channel",
              "backend-owned check_ready", "ModelId + manifest descriptor",
              "word timestamps parse + Word.speaker", "SRT/VTT renderers + GUI export",

@@ -18,7 +18,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::domain::{ModelSize, TranscribeError};
+use crate::domain::{
+    ModelDescriptor, ModelSize, TranscribeError, FULL_DESCRIPTOR, NANO_DESCRIPTOR,
+};
 
 /// Files every model directory must contain to be considered complete.
 pub const MODEL_FILES: [&str; 4] = [
@@ -43,16 +45,30 @@ pub struct ModelFileSpec {
 /// it, never the mutable `main`) and its file specs.
 #[derive(Clone, Copy, Debug)]
 pub struct ModelSpec {
+    pub descriptor: &'static ModelDescriptor,
     pub revision: &'static str,
     pub files: &'static [ModelFileSpec],
 }
 
 const NANO_SPEC: ModelSpec = ModelSpec {
+    descriptor: &NANO_DESCRIPTOR,
     revision: "5c711e69110b7a9759876fe2e1ad4d831ab7bdc8",
     files: &[
-        ModelFileSpec { name: "config.json", size: 1936, sha256: None },
-        ModelFileSpec { name: "processor_config.json", size: 1187, sha256: None },
-        ModelFileSpec { name: "tokenizer.json", size: 1816684, sha256: None },
+        ModelFileSpec {
+            name: "config.json",
+            size: 1936,
+            sha256: None,
+        },
+        ModelFileSpec {
+            name: "processor_config.json",
+            size: 1187,
+            sha256: None,
+        },
+        ModelFileSpec {
+            name: "tokenizer.json",
+            size: 1816684,
+            sha256: None,
+        },
         ModelFileSpec {
             name: "model.safetensors",
             size: 912147414,
@@ -62,11 +78,24 @@ const NANO_SPEC: ModelSpec = ModelSpec {
 };
 
 const FULL_SPEC: ModelSpec = ModelSpec {
+    descriptor: &FULL_DESCRIPTOR,
     revision: "48365bd792a8542f8a833ee468c261106a9dc80d",
     files: &[
-        ModelFileSpec { name: "config.json", size: 1938, sha256: None },
-        ModelFileSpec { name: "processor_config.json", size: 1187, sha256: None },
-        ModelFileSpec { name: "tokenizer.json", size: 1816684, sha256: None },
+        ModelFileSpec {
+            name: "config.json",
+            size: 1938,
+            sha256: None,
+        },
+        ModelFileSpec {
+            name: "processor_config.json",
+            size: 1187,
+            sha256: None,
+        },
+        ModelFileSpec {
+            name: "tokenizer.json",
+            size: 1816684,
+            sha256: None,
+        },
         ModelFileSpec {
             name: "model.safetensors",
             size: 4294823566,
@@ -167,7 +196,9 @@ impl ModelStore {
             .filter(|spec| {
                 let p = dir.join(spec.name);
                 !p.is_file()
-                    || std::fs::metadata(&p).map(|m| m.len() != spec.size).unwrap_or(true)
+                    || std::fs::metadata(&p)
+                        .map(|m| m.len() != spec.size)
+                        .unwrap_or(true)
             })
             .map(|spec| spec.name.to_string())
             .collect()
@@ -210,7 +241,10 @@ pub fn exe_name(stem: &str) -> String {
 }
 
 fn env_nonempty(name: &str) -> Option<PathBuf> {
-    std::env::var(name).ok().filter(|v| !v.is_empty()).map(PathBuf::from)
+    std::env::var(name)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Platform cache base: `$LOCALAPPDATA` (Windows), `~/Library/Caches`
@@ -256,7 +290,11 @@ mod tests {
 
     /// Write a (sparse) file of the exact pinned size for `size`/`name`.
     fn touch_sized(store: &ModelStore, size: ModelSize, name: &str) {
-        let spec = model_spec(size).files.iter().find(|f| f.name == name).unwrap();
+        let spec = model_spec(size)
+            .files
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap();
         let p = store.model_dir(size).join(name);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         let f = std::fs::File::create(&p).unwrap();
@@ -266,8 +304,14 @@ mod tests {
     #[test]
     fn model_dirs_are_side_by_side() {
         let store = ModelStore::with_root(PathBuf::from("/tmp/cache"));
-        assert_eq!(store.model_dir(ModelSize::Nano), PathBuf::from("/tmp/cache/models/nano"));
-        assert_eq!(store.model_dir(ModelSize::Full), PathBuf::from("/tmp/cache/models/full"));
+        assert_eq!(
+            store.model_dir(ModelSize::Nano),
+            PathBuf::from("/tmp/cache/models/nano")
+        );
+        assert_eq!(
+            store.model_dir(ModelSize::Full),
+            PathBuf::from("/tmp/cache/models/full")
+        );
     }
 
     #[test]
@@ -352,10 +396,19 @@ mod tests {
         // Truncate tokenizer.json one byte short of its pinned size.
         let f = store.model_dir(ModelSize::Nano).join("tokenizer.json");
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-        std::fs::File::create(&f).unwrap().set_len(1816684 - 1).unwrap();
+        std::fs::File::create(&f)
+            .unwrap()
+            .set_len(1816684 - 1)
+            .unwrap();
         let missing = store.missing_model_files(ModelSize::Nano);
-        assert!(missing.contains(&"tokenizer.json".to_string()), "missing={missing:?}");
-        assert!(!missing.contains(&"config.json".to_string()), "missing={missing:?}");
+        assert!(
+            missing.contains(&"tokenizer.json".to_string()),
+            "missing={missing:?}"
+        );
+        assert!(
+            !missing.contains(&"config.json".to_string()),
+            "missing={missing:?}"
+        );
     }
 
     #[test]

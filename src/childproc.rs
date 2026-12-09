@@ -163,14 +163,19 @@ pub fn run_process(
             Err(e) => {
                 kill_child_tree(&mut child);
                 let _ = child.wait();
-                return Err(TranscribeError::Io(format!("waiting on {}: {e}", exe.display())));
+                return Err(TranscribeError::Io(format!(
+                    "waiting on {}: {e}",
+                    exe.display()
+                )));
             }
         }
     }
 
     // Child exited: collect remaining output. Channels close when the
     // drain threads hit EOF, which follows process exit.
-    let stdout_bytes = out_rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
+    let stdout_bytes = out_rx
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap_or_default();
     while let Ok(line) = err_rx.try_recv() {
         push_line(&mut stderr_ring, line, on_log);
     }

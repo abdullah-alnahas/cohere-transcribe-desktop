@@ -97,10 +97,10 @@ pub fn transcribe_zip_url() -> String {
 
 pub fn model_file_url(size: ModelSize, file: &str) -> String {
     // Pinned revision, never the mutable `main` (Spec 2 AC5).
+    let spec = model_spec(size);
     format!(
         "https://huggingface.co/{}/resolve/{}/{file}",
-        size.hf_repo(),
-        model_spec(size).revision
+        spec.descriptor.hf_repo, spec.revision
     )
 }
 
@@ -116,17 +116,23 @@ fn download_to(
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp_name = format!("{}.download", dest.file_name().unwrap_or_default().to_string_lossy());
+    let tmp_name = format!(
+        "{}.download",
+        dest.file_name().unwrap_or_default().to_string_lossy()
+    );
     let tmp = dest.with_file_name(tmp_name);
 
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(30))
         .timeout_read(std::time::Duration::from_secs(120))
         .build();
-    let response = agent.get(url).call().map_err(|e| TranscribeError::DownloadFailed {
-        url: url.to_string(),
-        message: e.to_string(),
-    })?;
+    let response = agent
+        .get(url)
+        .call()
+        .map_err(|e| TranscribeError::DownloadFailed {
+            url: url.to_string(),
+            message: e.to_string(),
+        })?;
     let content_length: Option<u64> = response
         .header("Content-Length")
         .and_then(|v| v.parse().ok());
@@ -141,10 +147,12 @@ fn download_to(
             let _ = std::fs::remove_file(&tmp);
             return Err(TranscribeError::Cancelled);
         }
-        let n = reader.read(&mut buf).map_err(|e| TranscribeError::DownloadFailed {
-            url: url.to_string(),
-            message: e.to_string(),
-        })?;
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| TranscribeError::DownloadFailed {
+                url: url.to_string(),
+                message: e.to_string(),
+            })?;
         if n == 0 {
             break;
         }
@@ -201,7 +209,11 @@ pub fn sha256_hex(path: &Path) -> Result<String, TranscribeError> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 /// Verify `path` against a pinned file spec: exact size, plus SHA-256 when
@@ -211,7 +223,10 @@ fn verify_pinned(path: &Path, spec: &ModelFileSpec, what: &str) -> Result<(), Tr
     if len != spec.size {
         return Err(TranscribeError::DownloadFailed {
             url: what.to_string(),
-            message: format!("size mismatch for {}: expected {} bytes, got {len}", spec.name, spec.size),
+            message: format!(
+                "size mismatch for {}: expected {} bytes, got {len}",
+                spec.name, spec.size
+            ),
         });
     }
     if let Some(expected) = spec.sha256 {
@@ -219,7 +234,10 @@ fn verify_pinned(path: &Path, spec: &ModelFileSpec, what: &str) -> Result<(), Tr
         if got != expected {
             return Err(TranscribeError::DownloadFailed {
                 url: what.to_string(),
-                message: format!("SHA-256 mismatch for {} (expected {expected}, got {got})", spec.name),
+                message: format!(
+                    "SHA-256 mismatch for {} (expected {expected}, got {got})",
+                    spec.name
+                ),
             });
         }
     }
@@ -230,7 +248,10 @@ fn file_matches_spec(path: &Path, spec: &ModelFileSpec) -> bool {
     if !path.is_file() {
         return false;
     }
-    if std::fs::metadata(path).map(|m| m.len() != spec.size).unwrap_or(true) {
+    if std::fs::metadata(path)
+        .map(|m| m.len() != spec.size)
+        .unwrap_or(true)
+    {
         return false;
     }
     match spec.sha256 {
@@ -257,7 +278,11 @@ pub fn ensure_binary(
         .unwrap_or_else(|| store.bin_dir());
 
     if bin.is_file()
-        && probe_ok(&bin, &[std::ffi::OsString::from("--help")], std::time::Duration::from_secs(10))
+        && probe_ok(
+            &bin,
+            &[std::ffi::OsString::from("--help")],
+            std::time::Duration::from_secs(10),
+        )
     {
         emit(DownloadEvent::Log(format!(
             "transcribe binary already present: {}",
@@ -320,7 +345,9 @@ pub fn ensure_binary(
     std::fs::create_dir_all(&staging)?;
 
     let unpack = (|| -> Result<PathBuf, TranscribeError> {
-        emit(DownloadEvent::Log("unpacking transcribe release…".to_string()));
+        emit(DownloadEvent::Log(
+            "unpacking transcribe release…".to_string(),
+        ));
         extract_zip_flatten(&zip_path, &staging)?;
         let staged_bin_name = bin
             .file_name()
@@ -381,8 +408,9 @@ pub fn ensure_binary(
 /// preserved. Zip-slip entries are rejected via `enclosed_name`.
 pub fn extract_zip_flatten(zip_path: &Path, target_dir: &Path) -> Result<(), TranscribeError> {
     let file = std::fs::File::open(zip_path)?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| TranscribeError::InvalidOutput(format!("bad zip {}: {e}", zip_path.display())))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| {
+        TranscribeError::InvalidOutput(format!("bad zip {}: {e}", zip_path.display()))
+    })?;
 
     // Detect a single common top-level component to strip.
     let mut tops: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -481,10 +509,7 @@ pub fn ensure_model(
     }
     let missing = store.missing_model_files(size);
     if !missing.is_empty() {
-        return Err(TranscribeError::ModelMissing {
-            dir,
-            missing,
-        });
+        return Err(TranscribeError::ModelMissing { dir, missing });
     }
     Ok(())
 }
@@ -584,7 +609,8 @@ mod tests {
             let file = std::fs::File::create(&zip_path).unwrap();
             let mut zw = zip::ZipWriter::new(file);
             let opts = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
-            zw.start_file("transcribe-linux-x86_64/transcribe", opts).unwrap();
+            zw.start_file("transcribe-linux-x86_64/transcribe", opts)
+                .unwrap();
             zw.write_all(b"fake-binary").unwrap();
             zw.start_file("transcribe-linux-x86_64/libtorch/lib/libc10.so", opts)
                 .unwrap();
@@ -593,7 +619,10 @@ mod tests {
         }
         let out = tmp.path().join("bin");
         extract_zip_flatten(&zip_path, &out).unwrap();
-        assert_eq!(std::fs::read(out.join("transcribe")).unwrap(), b"fake-binary");
+        assert_eq!(
+            std::fs::read(out.join("transcribe")).unwrap(),
+            b"fake-binary"
+        );
         assert_eq!(
             std::fs::read(out.join("libtorch/lib/libc10.so")).unwrap(),
             b"fake-lib"
@@ -601,7 +630,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(out.join("transcribe")).unwrap().permissions().mode();
+            let mode = std::fs::metadata(out.join("transcribe"))
+                .unwrap()
+                .permissions()
+                .mode();
             assert_ne!(mode & 0o111, 0, "executable bit preserved, mode={mode:o}");
         }
     }
@@ -644,9 +676,16 @@ mod tests {
             sha256: Some("4b59b6cec716eb988ac7e2e519293d42c5ddd6c615f58914849508f6d2bedc14"),
         };
         let err = verify_pinned(&p, &spec, "test-url").unwrap_err();
-        assert!(matches!(err, TranscribeError::DownloadFailed { .. }), "got {err:?}");
+        assert!(
+            matches!(err, TranscribeError::DownloadFailed { .. }),
+            "got {err:?}"
+        );
         // Right size, wrong hash still fails.
-        let spec2 = ModelFileSpec { name: "model.safetensors", size: 3, sha256: Some(Box::leak("0".repeat(64).into_boxed_str())) };
+        let spec2 = ModelFileSpec {
+            name: "model.safetensors",
+            size: 3,
+            sha256: Some(Box::leak("0".repeat(64).into_boxed_str())),
+        };
         assert!(verify_pinned(&p, &spec2, "test-url").is_err());
         // Right size + right hash passes.
         let good = ModelFileSpec {
@@ -676,6 +715,9 @@ mod tests {
         let out = tmp.path().join("bin");
         extract_zip_flatten(&zip_path, &out).unwrap();
         assert!(out.join("transcribe").is_file());
-        assert!(!tmp.path().join("evil.txt").exists(), "zip-slip escaped the target dir");
+        assert!(
+            !tmp.path().join("evil.txt").exists(),
+            "zip-slip escaped the target dir"
+        );
     }
 }

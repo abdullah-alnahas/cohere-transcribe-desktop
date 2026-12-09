@@ -70,9 +70,8 @@ fn req(wav: PathBuf, model: ModelSize) -> TranscribeRequest {
 
 #[test]
 fn cli_success_records_args_and_returns_transcript() {
-    let (_tmp, store, argv_file) = setup_stub(
-        "echo 'stub log line' >&2\necho 'stub transcript text'",
-    );
+    let (_tmp, store, argv_file) =
+        setup_stub("echo 'stub log line' >&2\necho 'stub transcript text'");
     let cli = CliTranscriber::new(store.clone());
     let mut events = Vec::new();
     let out = cli
@@ -88,7 +87,12 @@ fn cli_success_records_args_and_returns_transcript() {
     let argv = read_argv(&argv_file);
     assert!(argv.contains(&"-m".to_string()), "argv: {argv:?}");
     assert!(
-        argv.contains(&store.model_dir(ModelSize::Nano).to_string_lossy().to_string()),
+        argv.contains(
+            &store
+                .model_dir(ModelSize::Nano)
+                .to_string_lossy()
+                .to_string()
+        ),
         "nano dir in argv: {argv:?}"
     );
     assert!(argv.contains(&"--language".to_string()));
@@ -119,7 +123,12 @@ fn cli_full_model_uses_full_dir() {
     .unwrap();
     let argv = read_argv(&argv_file);
     assert!(
-        argv.contains(&store.model_dir(ModelSize::Full).to_string_lossy().to_string()),
+        argv.contains(
+            &store
+                .model_dir(ModelSize::Full)
+                .to_string_lossy()
+                .to_string()
+        ),
         "argv: {argv:?}"
     );
 }
@@ -138,7 +147,10 @@ fn cli_nonzero_exit_maps_to_backend_failed_with_stderr() {
     match err {
         TranscribeError::BackendFailed { exit, stderr_tail } => {
             assert_eq!(exit, Some(3));
-            assert!(stderr_tail.contains("fatal stub error"), "tail: {stderr_tail}");
+            assert!(
+                stderr_tail.contains("fatal stub error"),
+                "tail: {stderr_tail}"
+            );
         }
         other => panic!("expected BackendFailed, got {other:?}"),
     }
@@ -182,7 +194,11 @@ fn cli_cancel_kills_sleeping_stub_promptly() {
     let result = rx
         .recv_timeout(Duration::from_secs(10))
         .expect("transcribe must return after cancel");
-    assert!(started.elapsed() < Duration::from_secs(5), "cancel took {:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "cancel took {:?}",
+        started.elapsed()
+    );
     assert!(
         matches!(result, Err(TranscribeError::Cancelled)),
         "got {result:?}"
@@ -190,15 +206,27 @@ fn cli_cancel_kills_sleeping_stub_promptly() {
 }
 
 #[test]
-fn cli_word_timestamps_request_is_unsupported_not_silent() {
-    let (_tmp, store, _argv) = setup_stub("echo hi");
+fn cli_word_timestamps_flag_and_output_parsing() {
+    // Spec 2 AC8 supersedes the Spec 1 "unsupported" behaviour: the CLI
+    // is asked for timestamps and the `start end word` lines are parsed.
+    let (_tmp, store, argv_file) =
+        setup_stub("printf 'hi there\\n0.00 0.50 hi\\n0.50 1.25 there\\n'");
     let cli = CliTranscriber::new(store);
     let mut r = req(PathBuf::from("/tmp/a.wav"), ModelSize::Nano);
     r.word_timestamps = true;
-    let err = cli
+    let out = cli
         .transcribe(&r, &CancelToken::new(), &mut |_| {})
-        .unwrap_err();
-    assert!(matches!(err, TranscribeError::Unsupported(_)), "got {err:?}");
+        .unwrap();
+    assert_eq!(out.text, "hi there");
+    let words = out.words.as_ref().unwrap();
+    assert_eq!(words.len(), 2);
+    assert_eq!(words[1].text, "there");
+    assert!(words.iter().all(|w| w.speaker.is_none()));
+    let argv = read_argv(&argv_file);
+    assert!(
+        argv.contains(&"--word-timestamps".to_string()),
+        "flag in argv: {argv:?}"
+    );
 }
 
 #[test]
@@ -208,7 +236,7 @@ fn check_ready_missing_model_fails_before_probe() {
     write_executable(&store.binary_path(), "#!/bin/sh\necho ok\n");
     // No model files at all.
     let cli = CliTranscriber::new(store.clone());
-    let err = cli.check_ready(ModelSize::Nano, &store).unwrap_err();
+    let err = cli.check_ready(ModelSize::Nano).unwrap_err();
     assert!(
         matches!(err, TranscribeError::ModelMissing { .. }),
         "got {err:?}"
@@ -236,8 +264,21 @@ fn ffmpeg_preparer_builds_expected_argv_and_creates_wav() {
     .unwrap();
     assert_eq!(std::fs::read(&dst).unwrap(), b"wav-bytes");
     let argv = read_argv(&argv_file);
-    for expected in ["-i", "movie.mkv", "-vn", "-ac", "1", "-ar", "16000", "-f", "wav"] {
-        assert!(argv.contains(&expected.to_string()), "missing {expected} in {argv:?}");
+    for expected in [
+        "-i",
+        "movie.mkv",
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-f",
+        "wav",
+    ] {
+        assert!(
+            argv.contains(&expected.to_string()),
+            "missing {expected} in {argv:?}"
+        );
     }
     assert_eq!(argv.last().unwrap(), &dst.to_string_lossy().to_string());
 }
@@ -246,23 +287,31 @@ fn ffmpeg_preparer_builds_expected_argv_and_creates_wav() {
 fn ffmpeg_failure_maps_to_backend_failed_with_stderr() {
     let tmp = tempfile::tempdir().unwrap();
     let stub = tmp.path().join("fake-ffmpeg");
-    write_executable(
-        &stub,
-        "#!/bin/sh\necho 'moov atom not found' >&2\nexit 3\n",
-    );
+    write_executable(&stub, "#!/bin/sh\necho 'moov atom not found' >&2\nexit 3\n");
     let prep = FfmpegMediaPreparer::new(stub);
     let dst = tmp.path().join("audio.wav");
     let err = prep
-        .prepare(Path::new("broken.mkv"), &dst, &CancelToken::new(), &mut |_| {})
+        .prepare(
+            Path::new("broken.mkv"),
+            &dst,
+            &CancelToken::new(),
+            &mut |_| {},
+        )
         .unwrap_err();
     match err {
         TranscribeError::BackendFailed { exit, stderr_tail } => {
             assert_eq!(exit, Some(3));
-            assert!(stderr_tail.contains("moov atom not found"), "tail={stderr_tail:?}");
+            assert!(
+                stderr_tail.contains("moov atom not found"),
+                "tail={stderr_tail:?}"
+            );
         }
         other => panic!("expected BackendFailed, got {other:?}"),
     }
-    assert!(!dst.exists(), "failed ffmpeg must not leave a fake wav behind");
+    assert!(
+        !dst.exists(),
+        "failed ffmpeg must not leave a fake wav behind"
+    );
 }
 
 #[test]

@@ -9,7 +9,6 @@ use crate::domain::{
     CancelToken, Capabilities, JobEvent, MediaPreparer, ModelSize, ProgressSink, Stage,
     TranscribeError, TranscribeRequest, Transcriber, Transcript,
 };
-use crate::store::ModelStore;
 
 /// Replays a canned transcript with staged events and a small delay,
 /// polling the cancel token so cancel behaviour is testable too.
@@ -34,7 +33,7 @@ impl Transcriber for MockTranscriber {
         Capabilities::default()
     }
 
-    fn check_ready(&self, _model: ModelSize, _store: &ModelStore) -> Result<(), TranscribeError> {
+    fn check_ready(&self, _model: ModelSize) -> Result<(), TranscribeError> {
         Ok(())
     }
 
@@ -112,7 +111,10 @@ mod tests {
             .unwrap();
         assert_eq!(out.text, "Mock transcript.");
         assert_eq!(out.model_used, ModelSize::Nano);
-        assert!(matches!(events[0], Ev::Stage(Stage::LoadingModel(ModelSize::Nano))));
+        assert!(matches!(
+            events[0],
+            Ev::Stage(Stage::LoadingModel(ModelSize::Nano))
+        ));
         assert!(matches!(events.last().unwrap(), Ev::Stage(Stage::Done)));
     }
 
@@ -124,9 +126,7 @@ mod tests {
         };
         let token = CancelToken::new();
         token.cancel();
-        let err = mock
-            .transcribe(&req(), &token, &mut |_| {})
-            .unwrap_err();
+        let err = mock.transcribe(&req(), &token, &mut |_| {}).unwrap_err();
         assert!(matches!(err, TranscribeError::Cancelled));
     }
 

@@ -18,7 +18,8 @@ fn fresh_cache_download_then_transcribe() {
         eprintln!("skipping download e2e: DOWNLOAD_E2E=1 not set");
         return;
     }
-    let cache = PathBuf::from(std::env::var("REAL_TRANSCRIBE_CACHE").expect("REAL_TRANSCRIBE_CACHE"));
+    let cache =
+        PathBuf::from(std::env::var("REAL_TRANSCRIBE_CACHE").expect("REAL_TRANSCRIBE_CACHE"));
     let wav = PathBuf::from(std::env::var("REAL_SAMPLE_WAV").expect("REAL_SAMPLE_WAV"));
     let expected = std::env::var("REAL_EXPECTED").expect("REAL_EXPECTED");
 
@@ -29,7 +30,9 @@ fn fresh_cache_download_then_transcribe() {
         }
     })
     .expect("download into fresh cache");
-    store.check_ready(ModelSize::Nano).expect("ready after download");
+    store
+        .check_ready(ModelSize::Nano)
+        .expect("ready after download");
 
     let cli = CliTranscriber::new(store);
     let req = TranscribeRequest {

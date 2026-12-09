@@ -5,9 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::childproc::run_process;
-use crate::domain::{
-    CancelToken, JobEvent, MediaPreparer, ProgressSink, Stage, TranscribeError,
-};
+use crate::domain::{CancelToken, JobEvent, MediaPreparer, ProgressSink, Stage, TranscribeError};
 use crate::store::ModelStore;
 
 #[derive(Clone, Debug)]
@@ -39,11 +37,10 @@ pub fn find_in_path(name: &Path) -> Option<PathBuf> {
 
 impl MediaPreparer for FfmpegMediaPreparer {
     fn check_ready(&self) -> Result<(), TranscribeError> {
-        let resolved = find_in_path(&self.ffmpeg).ok_or_else(|| {
-            TranscribeError::BackendNotFound {
+        let resolved =
+            find_in_path(&self.ffmpeg).ok_or_else(|| TranscribeError::BackendNotFound {
                 path: self.ffmpeg.clone(),
-            }
-        })?;
+            })?;
         if crate::childproc::probe_ok(
             &resolved,
             &[std::ffi::OsString::from("--version")],
@@ -103,7 +100,11 @@ impl MediaPreparer for FfmpegMediaPreparer {
                 });
             }
         }
-        if !dst_wav.is_file() || std::fs::metadata(dst_wav).map(|m| m.len() == 0).unwrap_or(true) {
+        if !dst_wav.is_file()
+            || std::fs::metadata(dst_wav)
+                .map(|m| m.len() == 0)
+                .unwrap_or(true)
+        {
             return Err(TranscribeError::InvalidOutput(format!(
                 "ffmpeg produced no audio at {}",
                 dst_wav.display()

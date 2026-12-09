@@ -144,3 +144,13 @@ agy failed (quota 429) — Gemini subagent substituted, disclosed.
 - Full-model (2B) e2e run once 4.3GB download is acceptable.
 - Windows/macOS packaging (release zips are per-platform; only linux-x86_64 pinned here).
 - Editable transcript pane / copy-with-timestamps.
+
+## Errata (added by Spec 2, 2026-12-10)
+
+Re-consultation 0002 (DeepSeek/GLM/Kimi/Gemini; Codex quota-failed, disclosed) found this review overclaimed in places. Corrections, all fixed in Spec 2 (`codev/specs/2-hardening-extensions.md`):
+
+- **AC7 ffmpeg preflight was ticked without implementation.** Now true: preparer `check_ready` resolves ffmpeg and runs a timed `--version` probe (Spec 2 Phase 1–2).
+- **"process-group-aware kill path" (Gemini lane note above) overstated Spec 1**, which killed only the direct child. Unix process-group kill landed in Spec 2 Phase 2.
+- **"GUI thread never blocks" (arch-critical.md) was false** for the synchronous readiness probe (0.34–0.61 s on the GUI thread). Readiness moved to the persistent worker in Spec 2 Phase 4.
+- **Technical debt items above ("No word-timestamps/SRT/VTT", "Transcript pane display-only") are resolved** by Spec 2 Phases 1/4 (CLI `--word-timestamps` now parsed; read-only selectable pane + Copy; source-bound saves with overwrite confirm).
+- Findings this review missed entirely: wrong-file path/save precedence bugs (Spec 2 Phase 1), unpinned model weights and non-transactional binary unpack (Phase 2), Linux-only hardcoding (Phase 3), missing `cargo fmt` gate (Phase 5).

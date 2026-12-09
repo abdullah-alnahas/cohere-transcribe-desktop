@@ -11,6 +11,8 @@
 - Cancel must kill AND reap the child and clean its tempdir; test with a `sleep` stub.
 - Multi-model consultation works best on ONE irreversible decision, up-front; disclose failed lanes (agy quota), never fake a verdict.
 - Check CLI/model compatibility (codex version) before a long consultation, not during it.
+- Probe upstream OUTPUT FORMAT for every flag before writing its parser (`--word-timestamps`: text lines then `start end word` lines) and fixture-test the parser against the captured bytes.
+- A long-lived worker must catch backend panics at the job boundary (`catch_unwind` → `Completed(Err)`) and the UI must treat channel disconnect as Idle+error — never wedge in "Running". Test with a panicking fake backend.
 
 ## Map of lessons-learned.md (consult when…)
 - Spec 1 case notes — recalling why the seam/pin/retry exist.

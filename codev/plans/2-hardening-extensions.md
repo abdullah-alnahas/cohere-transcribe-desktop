@@ -121,7 +121,7 @@ fresh-cache download e2e re-run before the final phase commit.
              "word timestamps parse + Word.speaker", "SRT/VTT renderers + GUI export",
              "AC9 UI polish + on_exit cancel", "gui cargo feature for headless lib"],
    "acs": ["AC1", "AC3", "AC7", "AC8", "AC9"]},
-  {"phase": 5, "name": "docs-tests-review", "status": "pending",
+  {"phase": 5, "name": "docs-tests-review", "status": "completed",
    "scope": ["cargo fmt/clippy/test green", "real-binary + fresh-cache e2e rerun", "GUI smoke",
              "Spec 1 record corrections", "README platform matrix", "Spec 2 review + HOT/COLD routing"],
    "acs": ["AC10"]}

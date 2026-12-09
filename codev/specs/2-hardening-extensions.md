@@ -43,43 +43,43 @@ more providers). Several Spec 1 documents also overclaim what the code does; tho
 
 ## Acceptance criteria
 
-- [ ] AC1 — No wrong-file paths: the typed path field is the single source of truth for the selected
+- [x] AC1 — No wrong-file paths: the typed path field is the single source of truth for the selected
   media (Browse/drop fill it; editing it always wins). Save writes to the *transcribing job's* source
   file, never the currently-selected one; saving over an existing `.txt` requires explicit confirmation
   (or Save-As). Regression tests cover Browse→edit and change-selection-before-save logic.
-- [ ] AC2 — ffmpeg is preflighted: readiness (binary + model + ffmpeg) is checked before Transcribe is
+- [x] AC2 — ffmpeg is preflighted: readiness (binary + model + ffmpeg) is checked before Transcribe is
   enabled and reported with the missing tool named and cache path shown. Spec 1 AC7 becomes true.
-- [ ] AC3 — Lifecycle is safe: readiness checks run on the worker (never the GUI thread, with timeouts);
+- [x] AC3 — Lifecycle is safe: readiness checks run on the worker (never the GUI thread, with timeouts);
   a panicked/disconnected worker transitions the UI to Idle with an error instead of wedging in
   "Running"; closing the window cancels in-flight work (on_exit); subprocess cancel kills the whole
   process group on Unix (direct child fallback elsewhere) and reaps it.
-- [ ] AC4 — Installs are transactional and repairable: unpack-to-staging + atomic promote; interrupted
+- [x] AC4 — Installs are transactional and repairable: unpack-to-staging + atomic promote; interrupted
   unpack never leaves a half-installed `bin/` counted as present; the UI offers download/repair for
   `BackendNotFound`, `ModelMissing`, **and** corrupt-binary `BackendFailed`; downloads verify
   Content-Length, stream SHA-256 (no whole-file RAM read), and honour cancel between timed reads.
-- [ ] AC5 — Models are pinned: HF URLs use the exact revision; each expected file is size-checked
+- [x] AC5 — Models are pinned: HF URLs use the exact revision; each expected file is size-checked
   (non-empty is no longer sufficient), `model.safetensors` is SHA-256-checked; a mismatched existing
   file is re-downloaded. README claims match reality.
-- [ ] AC6 — Multi-platform ready (as far as upstream allows): per-OS/arch artifact table
+- [~] AC6 — Multi-platform ready (as far as upstream allows): per-OS/arch artifact table
   (linux-x86_64, linux-aarch64, macos-aarch64 with published digests); `EXE_SUFFIX` binary naming;
   platform cache dirs (`%LOCALAPPDATA%`, `~/Library/Caches`, XDG); Windows console-flash suppression
   and `windows_subsystem`; ETXTBSY retry matched per-OS; zip symlinks reconstructed on Unix;
   test suite compiles on Windows (`cfg(unix)` stub suite); rename-over-existing works on Windows.
   Linux x86_64 remains fully proven end-to-end (real + fresh-cache tests); other platforms are
   code-ready and honestly labelled unverified.
-- [ ] AC7 — Extendable seams widened: `JobId` on all job events; persistent worker owning a
+- [x] AC7 — Extendable seams widened: `JobId` on all job events; persistent worker owning a
   factory-built backend (non-`Send` in-process models fit); `check_ready` owned by the backend
   (no dual-store parameter); model metadata lives in a descriptor/manifest (id, repo, revision,
   artifact sizes/hashes) instead of Cohere specifics baked into enums; `JobSpec` carries
   `word_timestamps`; GUI consumes `Capabilities` (word-timestamp toggle enabled only when supported).
-- [ ] AC8 — Word timestamps + SRT/VTT: CLI `--word-timestamps` output parsed into `Word`s
+- [x] AC8 — Word timestamps + SRT/VTT: CLI `--word-timestamps` output parsed into `Word`s
   (speaker field present, `None` for CLI); SRT and VTT renderers from segments-or-words with tests;
   GUI offers subtitle export alongside TXT save; mock backend capabilities stay honest.
-- [ ] AC9 — UI/UX fixes: transcript pane is honestly read-only (selectable) with a Copy button;
+- [x] AC9 — UI/UX fixes: transcript pane is honestly read-only (selectable) with a Copy button;
   spinner while running/downloading; log auto-sticks to bottom; conflicting notice+error banners
   cannot show together; file/model/language controls disabled while a job/download is active;
   Full-model size cost shown next to the download action; picker failure surfaces a message.
-- [ ] AC10 — Records corrected and gates green: `cargo fmt --check`, clippy, and full `cargo test`
+- [x] AC10 — Records corrected and gates green: `cargo fmt --check`, clippy, and full `cargo test`
   pass; previously-missing tests added (zip-slip, SHA mismatch, ffmpeg failure, model size mismatch,
   app path/save logic); Spec 1 review/arch/README overclaims corrected; Spec 2 review written with
   routing to HOT/COLD resources, per SPIR.

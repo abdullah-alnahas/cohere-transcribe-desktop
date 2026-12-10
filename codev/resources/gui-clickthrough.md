@@ -52,7 +52,7 @@ scrollbar drags, close) under Xvfb + openbox. Screenshots:
 - Headless gpui tests (`#[gpui::test]`, see GPUI.md) complement but
   do not replace click-through for layout/visual bugs.
 
-## Not covered headless
+## Verified / not covered headless
 
 - The rfd file dialog **is** verifiable headless (fixed 2026-12-10,
   see Bugfix commit): start a private session bus
@@ -66,6 +66,7 @@ scrollbar drags, close) under Xvfb + openbox. Screenshots:
   GTK portal backend logs "Unhandled parent window type" and never
   presents the dialog (the pick hangs). With the parent handle the
   real GTK chooser appears and the full pick flow verifies.
-- Minimize-window unmapping under Xvfb/openbox was not observed
-  (button wired to `window.minimize_window()`; likely an X11
-  iconify quirk of the test rig).
+- Minimize (re-checked 2026-12-10): clicking the titlebar – button
+  iconifies the window under Xvfb+openbox (xwininfo Map State
+  IsUnMapped). An earlier "does not unmap" note was a missed click
+  from eyeballed coordinates, not an app bug.

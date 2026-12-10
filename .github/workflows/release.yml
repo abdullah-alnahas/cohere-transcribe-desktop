@@ -55,12 +55,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
       - name: Install NSIS
-        run: choco install nsis -y
+        run: |
+          choco install nsis -y --no-progress
+          echo "C:\Program Files (x86)\NSIS" >> $env:GITHUB_PATH
+          echo "C:\Program Files\NSIS" >> $env:GITHUB_PATH
       - name: Build installer + zip
         shell: pwsh
         run: packaging/windows/build-windows.ps1
       - uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/cohere-transcribe-windows.zip
+            dist/cohere-transcribe-desktop-windows.zip
             dist/cohere-transcribe-desktop-setup.exe

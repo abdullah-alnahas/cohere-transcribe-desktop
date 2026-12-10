@@ -52,7 +52,8 @@ Release.
 
 ## Licenses in artifacts
 
-The app embeds Readex Pro and IBM Plex Sans Arabic fonts (SIL Open
-Font License) — their license texts ship in the tarball/deb/installer
+The app embeds Inter and Noto Sans Arabic fonts (SIL Open Font
+License); IBM Plex Sans Arabic is embedded only in the library's
+display-shaping helper — their license texts ship in the tarball/deb/installer
 (`licenses/` resp. `usr/share/doc/.../licenses/`). App code is
 Apache-2.0 per `Cargo.toml`.

@@ -28,9 +28,23 @@ gpui code — APIs differ from blog posts).
 - Bootstrap: `gpui_platform::application().run(|cx: &mut App| …)` — there
   is no `Application::new()` in 0.3. `cx.text_system().add_fonts(vec![
   Cow::Borrowed(bytes)])` embeds fonts; family names come from the TTF
-  name table ("Readex Pro", "IBM Plex Sans Arabic"). Base font:
+  name table (Spec 16: "Inter" + "Noto Sans Arabic"; IBM Plex Sans
+  Arabic remains embedded only for the lib `textshape` helper). Base font:
   `Font{family, fallbacks: Some(FontFallbacks::from_fonts([...]))}`,
   weights via `font_weight(FontWeight::MEDIUM/BOLD)`.
+- Overlay popups (dropdown menus, settings popover):
+  `deferred(anchored().attach(bounds, corner).anchor(corner)
+  .offset(point(px(0.), px(6.))).snap_to_window_with_margin(px(8.))
+  .child(card)).with_priority(n)` — renders ABOVE content and flips
+  to the other side of the anchor on overflow. Capture the toggle's
+  bounds with a wrapper div's `on_children_prepainted` (it reports
+  CHILDREN's bounds) into an `Rc<Cell<Bounds<Pixels>>>` (listener is
+  `'static`; attach the listener even while closed so bounds exist on
+  first open). Anchored containers shrink-to-fit: set the popup width
+  explicitly from the captured toggle width. Outside-click close:
+  root `on_mouse_down` comparing the press position against the stored
+  toggle AND popup-card bounds (ignore presses inside either, so
+  toggle re-click and option presses work).
 - Window: `cx.open_window(WindowOptions{ window_bounds:
   Some(WindowBounds::Windowed(Bounds::centered(None, size(px(780.),px(700.)), cx))),
   window_min_size, titlebar: Some(TitlebarOptions{…}),

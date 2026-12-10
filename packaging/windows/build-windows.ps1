@@ -8,7 +8,7 @@ cargo build --release
 $Stage = "$Root\dist\windows"
 New-Item -ItemType Directory -Force $Stage | Out-Null
 Copy-Item "target\release\cohere-transcribe-desktop.exe" $Stage
-Copy-Item "assets\fonts\OFL-ReadexPro.txt", "assets\fonts\OFL-IBMPlexSansArabic.txt" $Stage
+Copy-Item "assets\fonts\OFL-Inter.txt", "assets\fonts\OFL-NotoSansArabic.txt" $Stage
 # Portable zip (no install): binary + licenses. ffmpeg must be on PATH.
 Compress-Archive -Path "$Stage\*" -DestinationPath "$Root\dist\cohere-transcribe-desktop-windows.zip" -Force
 if (Get-Command makensis -ErrorAction SilentlyContinue) {

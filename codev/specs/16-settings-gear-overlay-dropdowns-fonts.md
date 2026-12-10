@@ -55,23 +55,23 @@ User feedback after Specs 12–15:
   GPUI.md font section updated.
 
 ## Acceptance criteria
-- [ ] AC1: Gear button visible in titlebar corner (both LTR/RTL); opens
+- [x] AC1: Gear button visible in titlebar corner (both LTR/RTL); opens
   settings popover overlaying content; contains UI-language and model
   option rows with ✓ on current values; selecting applies immediately
   (language switches live, model refreshes readiness); popover closes
   on outside click / gear re-click / selection where natural.
-- [ ] AC2: Options no longer contains UI-language or Model rows.
-- [ ] AC3: ASR-language and style dropdowns render as overlays above
+- [x] AC2: Options no longer contains UI-language or Model rows.
+- [x] AC3: ASR-language and style dropdowns render as overlays above
   content beneath them (screenshot proof: rows below overlap, layout
   position of following content unchanged); flip above toggle when near
   window bottom; close on select/outside click; RTL anchors mirror.
-- [ ] AC4: UI renders in Inter + Noto Sans Arabic (screenshots en/ar/tr
+- [x] AC4: UI renders in Inter + Noto Sans Arabic (screenshots en/ar/tr
   show the new faces; Arabic joined/RTL, Turkish İ/ş/ğ correct; no tofu
   incl. ✓ (present in Inter) and chevrons via fallback).
-- [ ] AC5: fmt/clippy -D warnings/test/shear green (nightly toolchain,
+- [x] AC5: fmt/clippy -D warnings/test/shear green (nightly toolchain,
   RUSTFLAGS xkblibs locally); release binary rebuilt.
-- [ ] AC6: Xvfb click-through: gear open, switch language ar→en in
+- [x] AC6: Xvfb click-through: gear open, switch language ar→en in
   popover, switch model Nano→Full in popover, open ASR dropdown overlay,
   select German, close popover by outside click; screenshots saved.
-- [ ] AC7: Review doc written; GPUI.md updated (fonts + overlay +
+- [x] AC7: Review doc written; GPUI.md updated (fonts + overlay +
   on_children_prepainted bounds pattern); committed.

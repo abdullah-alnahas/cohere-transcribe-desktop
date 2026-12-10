@@ -72,6 +72,7 @@ assets = [
     ["assets/icon/hicolor/128x128/apps/cohere-transcribe-desktop.png", "usr/share/icons/hicolor/128x128/apps/", "644"],
     ["assets/icon/hicolor/256x256/apps/cohere-transcribe-desktop.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
     ["assets/icon/hicolor/512x512/apps/cohere-transcribe-desktop.png", "usr/share/icons/hicolor/512x512/apps/", "644"],
-    ["assets/fonts/OFL-ReadexPro.txt", "usr/share/doc/cohere-transcribe-desktop/licenses/", "644"],
+    ["assets/fonts/OFL-Inter.txt", "usr/share/doc/cohere-transcribe-desktop/licenses/", "644"],
+    ["assets/fonts/OFL-NotoSansArabic.txt", "usr/share/doc/cohere-transcribe-desktop/licenses/", "644"],
     ["assets/fonts/OFL-IBMPlexSansArabic.txt", "usr/share/doc/cohere-transcribe-desktop/licenses/", "644"],
 ]

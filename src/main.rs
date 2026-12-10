@@ -1,7 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 //! gpui desktop entry point (Spec 12): registers the embedded
-//! Readex Pro + IBM Plex Sans Arabic fonts, binds the text-input
+//! Inter + Noto Sans Arabic fonts, binds the text-input
 //! keymap, and opens the single `TranscribeView` window. Closing the
 //! last window quits the app, which fires the view's `on_app_quit`
 //! cleanup (cancel job/download, shut the worker down).
@@ -64,8 +64,8 @@ fn main() {
 
         // Startup UI language (Spec 13): env override, else English.
         // The view re-reads the same env var, so title/placeholder here
-        // match its initial copy; switching language in Options updates
-        // the placeholder via the view.
+        // match its initial copy; switching language in the settings
+        // popover updates the placeholder via the view.
         let ui_strings = i18n::UiLang::from_env().strings();
         // Spec 14: window icon from the embedded master PNG (gpui wants a
         // decoded RGBA image). Non-fatal: on failure the window keeps the

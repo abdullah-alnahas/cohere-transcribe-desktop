@@ -8,15 +8,18 @@
 //! constructor drains the worker/download/browse channels and syncs
 //! the path text input, exactly as egui's per-frame `update` did.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    div, point, prelude::*, px, relative, rgb, ClipboardItem, Context, Div, Entity, ExternalPaths,
-    Font, FontFallbacks, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Render, Rgba, ScrollHandle, SharedString, Stateful, Subscription, Window,
+    anchored, deferred, div, point, prelude::*, px, relative, rgb, size, svg, Anchor, Bounds,
+    ClipboardItem, Context, Div, Entity, ExternalPaths, Font, FontFallbacks, FontWeight,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, Rgba, ScrollHandle,
+    SharedString, Stateful, Subscription, Window,
 };
 
 use cohere_transcribe_desktop::cli::CliTranscriber;
@@ -74,23 +77,41 @@ fn col(c: [u8; 3]) -> Rgba {
     rgb((u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]))
 }
 
-/// Embedded font faces (Spec 10): Readex Pro for Latin, IBM Plex Sans
-/// Arabic as fallback for Arabic glyphs/presentation forms. Registered
-/// once in `main` via `add_fonts`; the family names are the contract
-/// `base_font` builds on.
-pub const FONT_FAMILY: &str = "Readex Pro";
-pub const FONT_FALLBACK_FAMILY: &str = "IBM Plex Sans Arabic";
-pub const FONT_FILES: [&[u8]; 4] = [
-    include_bytes!("../assets/fonts/ReadexPro-Regular.ttf"),
-    include_bytes!("../assets/fonts/ReadexPro-Medium.ttf"),
-    include_bytes!("../assets/fonts/ReadexPro-Bold.ttf"),
-    include_bytes!("../assets/fonts/IBMPlexSansArabic-Regular.ttf"),
+/// Empty window-space bounds, the initial value of the overlay
+/// anchor cells (gear / dropdown toggles / open popups, Spec 16).
+/// A zero-size bounds contains no point, so outside-click checks
+/// against a never-painted cell safely miss.
+fn zero_bounds() -> Bounds<Pixels> {
+    Bounds::new(point(px(0.), px(0.)), size(px(0.), px(0.)))
+}
+
+/// Embedded font faces (Spec 16): Inter for Latin, Noto Sans Arabic as
+/// fallback for Arabic glyphs. Registered once in `main` via
+/// `add_fonts`; the family names are the contract `base_font` builds
+/// on. (IBM Plex Sans Arabic stays in `assets/fonts/` for the lib
+/// `textshape` module that embeds it, but is no longer part of the
+/// UI font set.)
+pub const FONT_FAMILY: &str = "Inter";
+pub const FONT_FALLBACK_FAMILY: &str = "Noto Sans Arabic";
+pub const FONT_FILES: [&[u8]; 7] = [
+    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Inter-Bold.ttf"),
+    include_bytes!("../assets/fonts/NotoSansArabic-Regular.ttf"),
+    include_bytes!("../assets/fonts/NotoSansArabic-Medium.ttf"),
+    include_bytes!("../assets/fonts/NotoSansArabic-Bold.ttf"),
 ];
 
+/// Titlebar gear icon (Spec 16): an embedded SVG, not a text glyph —
+/// the gear codepoint is absent from Inter and Noto Sans Arabic.
+static GEAR_SVG: &[u8] = include_bytes!("../assets/icon/gear.svg");
+
 /// Base UI font (Spec 12 replaces egui's `build_font_definitions`):
-/// Readex Pro with IBM Plex Sans Arabic fallback. Bold/medium faces
-/// are selected per element via `FontWeight` (font-kit matches the
-/// embedded weights by family name).
+/// Inter with Noto Sans Arabic fallback. Weights are selected per
+/// element via `FontWeight` (font-kit matches the embedded weights
+/// by family name): body text regular, buttons/labels medium,
+/// headings bold, small text regular.
 pub fn base_font() -> Font {
     Font {
         family: FONT_FAMILY.into(),
@@ -170,12 +191,12 @@ struct CompletedJob {
     transcript: Transcript,
 }
 
-/// Which inline accordion dropdown (Spec 12 replaces egui's ComboBox
-/// popups) is currently open under Options.
+/// Which overlay dropdown (Spec 16 replaces egui's ComboBox popups
+/// and Spec 12's in-flow accordion lists) is currently open under
+/// Options. The UI-language and Model pickers moved to the titlebar
+/// settings popover, so only these two remain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DropdownKind {
-    UiLanguage,
-    Model,
     Language,
     Mode,
 }
@@ -259,6 +280,18 @@ pub struct TranscribeView {
     options_open: bool,
     details_open: bool,
     open_dropdown: Option<DropdownKind>,
+    /// Titlebar settings popover (Spec 16) is showing.
+    settings_open: bool,
+    /// Window-space bounds of the gear button, each dropdown toggle,
+    /// and each open popup card, refreshed every frame by
+    /// `on_children_prepainted` listeners on their wrappers. The
+    /// overlay popups anchor to the toggle/gear bounds, and the
+    /// root outside-click handler tests presses against all of them.
+    gear_bounds: Rc<Cell<Bounds<Pixels>>>,
+    lang_bounds: Rc<Cell<Bounds<Pixels>>>,
+    style_bounds: Rc<Cell<Bounds<Pixels>>>,
+    settings_popup_bounds: Rc<Cell<Bounds<Pixels>>>,
+    dropdown_popup_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// In-flight browse dialog (background thread → mpsc result).
     browse_rx: Option<Receiver<Option<PathBuf>>>,
     /// Active scrollbar-thumb drag: (kind, start mouse y, start
@@ -373,6 +406,12 @@ impl TranscribeView {
             options_open: false,
             details_open: false,
             open_dropdown: None,
+            settings_open: false,
+            gear_bounds: Rc::new(Cell::new(zero_bounds())),
+            lang_bounds: Rc::new(Cell::new(zero_bounds())),
+            style_bounds: Rc::new(Cell::new(zero_bounds())),
+            settings_popup_bounds: Rc::new(Cell::new(zero_bounds())),
+            dropdown_popup_bounds: Rc::new(Cell::new(zero_bounds())),
             browse_rx: None,
             main_scroll: ScrollHandle::new(),
             main_max_seen: 0.0,
@@ -1060,21 +1099,10 @@ impl TranscribeView {
         let busy = self.is_busy();
         let s = self.s();
         let rtl = self.is_rtl();
+        // The UI-language and Model pickers live in the titlebar
+        // settings popover (Spec 16); Options keeps the ASR language
+        // and transcript style dropdowns plus word timestamps.
         let mut card = card_div(CARD, BORDER, false)
-            .child(self.dropdown_row(
-                cx,
-                DropdownKind::UiLanguage,
-                s.ui_language,
-                self.ui_lang.label().to_string(),
-                "ui-language-dropdown",
-            ))
-            .child(self.dropdown_row(
-                cx,
-                DropdownKind::Model,
-                s.model_label,
-                model_display_label(self.model, s).to_string(),
-                "model-dropdown",
-            ))
             .child(self.dropdown_row(
                 cx,
                 DropdownKind::Language,
@@ -1097,7 +1125,8 @@ impl TranscribeView {
                 "mode-dropdown",
             ));
 
-        // Word-timestamps checkbox + model cost, as in the egui row.
+        // Word-timestamps checkbox, as in the egui row. (The model
+        // cost line lives in the settings popover now, Spec 16.)
         let wt_enabled = self.capabilities.word_timestamps;
         let mut toggle = div()
             .id("word-timestamps-toggle")
@@ -1148,14 +1177,7 @@ impl TranscribeView {
                 .items_center()
                 .gap(px(10.))
                 .w_full()
-                .child(toggle)
-                .child(div().text_color(col(MUTED)).child(fill(
-                    s.model_cost_line,
-                    &[
-                        ("{model}", self.model.dir_name().to_string()),
-                        ("{cost}", model_cost_text(self.model, s)),
-                    ],
-                ))),
+                .child(toggle),
         );
         card.when(busy, |this| this.opacity(0.6))
     }
@@ -1171,6 +1193,13 @@ impl TranscribeView {
         let busy = self.is_busy();
         let open = self.open_dropdown == Some(kind);
         let rtl = self.is_rtl();
+        // Toggle window bounds, refreshed every frame by the column's
+        // prepaint listener below; the overlay popup anchors to these
+        // (and the outside-click handler tests presses against them).
+        let bounds_cell = match kind {
+            DropdownKind::Language => self.lang_bounds.clone(),
+            DropdownKind::Mode => self.style_bounds.clone(),
+        };
         let mut toggle = div()
             .id(toggle_id)
             .flex()
@@ -1200,99 +1229,33 @@ impl TranscribeView {
                         } else {
                             Some(kind)
                         };
+                        if this.open_dropdown.is_some() {
+                            // Mutually exclusive with the settings popover.
+                            this.settings_open = false;
+                        }
                         cx.notify();
                     }),
                 );
         }
-        let mut column = div().flex().flex_col().gap(px(6.)).flex_1().child(toggle);
+        // The column wrapper captures the toggle's window bounds
+        // every frame (its first child); the popup itself is a
+        // deferred anchored overlay, so content below the toggle
+        // does not move (Spec 16).
+        let cell = bounds_cell.clone();
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .flex_1()
+            .relative()
+            .on_children_prepainted(move |bounds, _window, _cx| {
+                if let Some(b) = bounds.first() {
+                    cell.set(*b);
+                }
+            })
+            .child(toggle);
         if open && !busy {
-            column = column.child(match kind {
-                DropdownKind::UiLanguage => {
-                    let mut rows: Vec<Stateful<Div>> = Vec::new();
-                    for lang in [UiLang::En, UiLang::Ar, UiLang::Tr] {
-                        let id = match lang {
-                            UiLang::En => "ui-language-en",
-                            UiLang::Ar => "ui-language-ar",
-                            UiLang::Tr => "ui-language-tr",
-                        };
-                        let row = option_row(id, lang.label(), self.ui_lang == lang, rtl)
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(move |this, _ev, _window, cx| {
-                                    this.ui_lang = lang;
-                                    let placeholder = this.s().path_placeholder;
-                                    let input = this.path_input.clone();
-                                    input.update(cx, |input, cx| {
-                                        input.set_placeholder(placeholder, cx);
-                                    });
-                                    this.open_dropdown = None;
-                                    cx.notify();
-                                }),
-                            );
-                        rows.push(row);
-                    }
-                    div()
-                        .id("ui-language-options")
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .bg(col(CARD))
-                        .border_1()
-                        .border_color(col(BORDER))
-                        .rounded(px(10.))
-                        .p(px(4.))
-                        .shadow_md()
-                        .children(rows)
-                }
-                DropdownKind::Model => {
-                    let nano = option_row(
-                        "model-nano",
-                        model_display_label(ModelSize::Nano, self.s()),
-                        self.model == ModelSize::Nano,
-                        rtl,
-                    )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _ev, _window, cx| {
-                            if this.model != ModelSize::Nano {
-                                this.model = ModelSize::Nano;
-                                this.refresh_ready();
-                            }
-                            this.open_dropdown = None;
-                            cx.notify();
-                        }),
-                    );
-                    let full = option_row(
-                        "model-full",
-                        model_display_label(ModelSize::Full, self.s()),
-                        self.model == ModelSize::Full,
-                        rtl,
-                    )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _ev, _window, cx| {
-                            if this.model != ModelSize::Full {
-                                this.model = ModelSize::Full;
-                                this.refresh_ready();
-                            }
-                            this.open_dropdown = None;
-                            cx.notify();
-                        }),
-                    );
-                    div()
-                        .id("model-options")
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .bg(col(CARD))
-                        .border_1()
-                        .border_color(col(BORDER))
-                        .rounded(px(10.))
-                        .p(px(4.))
-                        .shadow_md()
-                        .child(nano)
-                        .child(full)
-                }
+            let popup = match kind {
                 DropdownKind::Language => {
                     let mut rows: Vec<Stateful<Div>> = Vec::new();
                     let mut values: Vec<(String, String)> =
@@ -1374,7 +1337,40 @@ impl TranscribeView {
                         .child(verbatim)
                         .child(clean)
                 }
-            });
+            };
+            // Match the toggle's width (the in-flow card used to
+            // stretch to the column width).
+            let target = bounds_cell.get();
+            let popup_width = f32::from(target.size.width);
+            let popup = if popup_width > 0.0 {
+                popup.w(px(popup_width))
+            } else {
+                popup
+            };
+            let popup_cell = self.dropdown_popup_bounds.clone();
+            let popup = div()
+                .on_children_prepainted(move |bounds, _window, _cx| {
+                    if let Some(b) = bounds.first() {
+                        popup_cell.set(*b);
+                    }
+                })
+                .child(popup);
+            let (attach_corner, anchor_corner) = if rtl {
+                (Anchor::BottomRight, Anchor::TopRight)
+            } else {
+                (Anchor::BottomLeft, Anchor::TopLeft)
+            };
+            column = column.child(
+                deferred(
+                    anchored()
+                        .attach(target, attach_corner)
+                        .anchor(anchor_corner)
+                        .offset(point(px(0.), px(4.)))
+                        .snap_to_window_with_margin(px(8.))
+                        .child(popup),
+                )
+                .with_priority(1),
+            );
         }
         div()
             .flex()
@@ -1678,6 +1674,128 @@ impl TranscribeView {
         handle.set_offset(point(px(0.), px(-mag)));
     }
 
+    /// Settings popover card (Spec 16): UI language rows, model rows
+    /// and the model cost line, shown as a deferred anchored overlay
+    /// under the titlebar gear. Selections apply immediately and
+    /// close the popover; rows are inert while busy.
+    fn settings_popover(&self, cx: &mut Context<Self>) -> Div {
+        let busy = self.is_busy();
+        let s = self.s();
+        let rtl = self.is_rtl();
+        let section_label = |text: &'static str| {
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(col(MUTED))
+                .when(rtl, |this| this.w_full().text_right())
+                .child(text)
+        };
+
+        let mut lang_rows: Vec<Stateful<Div>> = Vec::new();
+        for lang in [UiLang::En, UiLang::Ar, UiLang::Tr] {
+            let id = match lang {
+                UiLang::En => "settings-language-en",
+                UiLang::Ar => "settings-language-ar",
+                UiLang::Tr => "settings-language-tr",
+            };
+            let mut row = option_row(id, lang.label(), self.ui_lang == lang, rtl);
+            if !busy {
+                row = row.on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _ev, _window, cx| {
+                        this.ui_lang = lang;
+                        let placeholder = this.s().path_placeholder;
+                        let input = this.path_input.clone();
+                        input.update(cx, |input, cx| {
+                            input.set_placeholder(placeholder, cx);
+                        });
+                        this.settings_open = false;
+                        cx.notify();
+                    }),
+                );
+            }
+            lang_rows.push(row);
+        }
+
+        let mut nano = option_row(
+            "settings-model-nano",
+            model_display_label(ModelSize::Nano, s),
+            self.model == ModelSize::Nano,
+            rtl,
+        );
+        if !busy {
+            nano = nano.on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev, _window, cx| {
+                    if this.model != ModelSize::Nano {
+                        this.model = ModelSize::Nano;
+                        this.refresh_ready();
+                    }
+                    this.settings_open = false;
+                    cx.notify();
+                }),
+            );
+        }
+        let mut full = option_row(
+            "settings-model-full",
+            model_display_label(ModelSize::Full, s),
+            self.model == ModelSize::Full,
+            rtl,
+        );
+        if !busy {
+            full = full.on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev, _window, cx| {
+                    if this.model != ModelSize::Full {
+                        this.model = ModelSize::Full;
+                        this.refresh_ready();
+                    }
+                    this.settings_open = false;
+                    cx.notify();
+                }),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .w(px(300.))
+            .bg(col(CARD))
+            .border_1()
+            .border_color(col(BORDER))
+            .rounded(px(10.))
+            .p(px(12.))
+            .shadow_md()
+            .when(busy, |this| this.opacity(0.6))
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(rtl, |this| this.w_full().text_right())
+                    .child(s.settings_title),
+            )
+            .child(section_label(s.ui_language))
+            .children(lang_rows)
+            .child(div().w_full().h(px(1.)).bg(col(BORDER)))
+            .child(section_label(s.model_label))
+            .child(nano)
+            .child(full)
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(col(MUTED))
+                    .when(rtl, |this| this.w_full().text_right())
+                    .child(fill(
+                        s.model_cost_line,
+                        &[
+                            ("{model}", self.model.dir_name().to_string()),
+                            ("{cost}", model_cost_text(self.model, s)),
+                        ],
+                    )),
+            )
+    }
+
     /// Client-drawn titlebar (Linux `WindowDecorations::Client`):
     /// the draggable bar with the window controls. Named "titlebar"
     /// in UI lore — the strip holding the title plus minimize /
@@ -1716,6 +1834,80 @@ impl TranscribeView {
                     .child(self.s().app_title),
             )
             .child(div().flex_1());
+        // Settings gear (Spec 16), next to the window buttons; the
+        // row's RTL reversal mirrors it to the opposite corner. Its
+        // wrapper captures the gear bounds every frame (first child)
+        // and hosts the deferred anchored settings popover.
+        let busy = self.is_busy();
+        let mut gear = div()
+            .id("settings-gear")
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(34.))
+            .h(px(34.))
+            .rounded(px(8.))
+            .text_color(col(MUTED))
+            .when(busy, |this| this.opacity(0.55))
+            .when(!busy, |this| {
+                this.cursor_pointer()
+                    .hover(|style| style.bg(col(CARD_HOVER)))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_this, _ev, _window, cx| cx.stop_propagation()),
+            )
+            .child(svg().data(GEAR_SVG).size(px(18.)).text_color(col(MUTED)));
+        if !busy {
+            gear = gear.on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev, _window, cx| {
+                    this.settings_open = !this.settings_open;
+                    if this.settings_open {
+                        // Mutually exclusive with the overlay dropdowns.
+                        this.open_dropdown = None;
+                    }
+                    cx.notify();
+                }),
+            );
+        }
+        gear = with_hint(gear, self.s().settings_title);
+        let gear_cell = self.gear_bounds.clone();
+        let mut gear_wrapper = div()
+            .relative()
+            .on_children_prepainted(move |bounds, _window, _cx| {
+                if let Some(b) = bounds.first() {
+                    gear_cell.set(*b);
+                }
+            })
+            .child(gear);
+        if self.settings_open {
+            let (attach_corner, anchor_corner) = if rtl {
+                (Anchor::BottomLeft, Anchor::TopLeft)
+            } else {
+                (Anchor::BottomRight, Anchor::TopRight)
+            };
+            let popover_cell = self.settings_popup_bounds.clone();
+            let popover = div()
+                .on_children_prepainted(move |bounds, _window, _cx| {
+                    if let Some(b) = bounds.first() {
+                        popover_cell.set(*b);
+                    }
+                })
+                .child(self.settings_popover(cx));
+            gear_wrapper = gear_wrapper.child(
+                deferred(
+                    anchored()
+                        .attach(self.gear_bounds.get(), attach_corner)
+                        .anchor(anchor_corner)
+                        .offset(point(px(0.), px(6.)))
+                        .snap_to_window_with_margin(px(8.))
+                        .child(popover),
+                )
+                .with_priority(2),
+            );
+        }
+        bar = bar.child(gear_wrapper);
         // Window-control buttons are ours to draw under client
         // decorations (Linux); macOS/Windows draw system captions.
         #[cfg(target_os = "linux")]
@@ -2009,6 +2201,40 @@ impl Render for TranscribeView {
                     this.apply_path_text(text, cx);
                 }
             }))
+            // Outside-click dismissal for the settings popover and
+            // the overlay dropdowns (Spec 16): a press outside the
+            // gear / the open toggle and outside the open popup card
+            // closes them. Presses on those bounds are left alone so
+            // the toggle's own mouse-up handler can toggle state.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _window, cx| {
+                    let position = ev.position;
+                    let mut changed = false;
+                    if this.settings_open
+                        && !this.gear_bounds.get().contains(&position)
+                        && !this.settings_popup_bounds.get().contains(&position)
+                    {
+                        this.settings_open = false;
+                        changed = true;
+                    }
+                    if let Some(kind) = this.open_dropdown {
+                        let toggle_bounds = match kind {
+                            DropdownKind::Language => this.lang_bounds.get(),
+                            DropdownKind::Mode => this.style_bounds.get(),
+                        };
+                        if !toggle_bounds.contains(&position)
+                            && !this.dropdown_popup_bounds.get().contains(&position)
+                        {
+                            this.open_dropdown = None;
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                }),
+            )
             // Scrollbar-thumb dragging (move/up bubble up to the root).
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, cx| {
                 if this.scroll_drag.is_some() {
@@ -2483,12 +2709,12 @@ mod tests {
     }
 
     #[test]
-    fn font_definitions_include_readex_and_plex_arabic() {
-        // Spec 10 AC1 / Spec 12: embedded faces registered in `main`,
-        // Readex Pro leads with IBM Plex Sans Arabic as fallback.
-        assert_eq!(FONT_FAMILY, "Readex Pro");
-        assert_eq!(FONT_FALLBACK_FAMILY, "IBM Plex Sans Arabic");
-        assert_eq!(FONT_FILES.len(), 4);
+    fn font_definitions_include_inter_and_noto_arabic() {
+        // Spec 16: embedded faces registered in `main`, Inter leads
+        // with Noto Sans Arabic as fallback.
+        assert_eq!(FONT_FAMILY, "Inter");
+        assert_eq!(FONT_FALLBACK_FAMILY, "Noto Sans Arabic");
+        assert_eq!(FONT_FILES.len(), 7);
         for (i, bytes) in FONT_FILES.iter().enumerate() {
             assert!(!bytes.is_empty(), "embedded font {i} is empty");
         }

@@ -35,6 +35,8 @@ pub struct Strings {
     pub browse_audio_video: &'static str,
     pub browse_audio_only: &'static str,
     pub options_title: &'static str,
+    /// Title of the settings popover behind the titlebar gear (Spec 16).
+    pub settings_title: &'static str,
     /// Label of the UI-language selector ("Interface language").
     pub ui_language: &'static str,
     pub model_label: &'static str,
@@ -129,6 +131,7 @@ pub const EN: Strings = Strings {
     browse_audio_video: "Audio and video",
     browse_audio_only: "Audio files only",
     options_title: "Options",
+    settings_title: "Settings",
     ui_language: "Interface language",
     model_label: "Model",
     language_label: "Language",
@@ -206,6 +209,7 @@ pub const AR: Strings = Strings {
     browse_audio_video: "صوت وفيديو",
     browse_audio_only: "ملفات صوتية فقط",
     options_title: "الخيارات",
+    settings_title: "الإعدادات",
     ui_language: "لغة الواجهة",
     model_label: "النموذج",
     language_label: "اللغة",
@@ -283,6 +287,7 @@ pub const TR: Strings = Strings {
     browse_audio_video: "Ses ve video",
     browse_audio_only: "Yalnızca ses dosyaları",
     options_title: "Seçenekler",
+    settings_title: "Ayarlar",
     ui_language: "Arayüz dili",
     model_label: "Model",
     language_label: "Dil",
@@ -344,8 +349,9 @@ pub const TR: Strings = Strings {
     details_hint: "İndirme ilerlemesi ve teknik iletiler burada görünür.",
 };
 
-/// Interface language selected in Options (Spec 13). Distinct from the
-/// ASR transcription language — this only drives chrome copy + layout.
+/// Interface language selected in the settings popover (Spec 16).
+/// Distinct from the ASR transcription language — this only drives
+/// chrome copy + layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiLang {
     En,
@@ -444,7 +450,7 @@ pub fn fill(template: &str, replacements: &[(&str, String)]) -> String {
 mod tests {
     use super::*;
 
-    fn every_field(s: &Strings) -> [(&'static str, &'static str); 72] {
+    fn every_field(s: &Strings) -> [(&'static str, &'static str); 73] {
         [
             ("app_title", s.app_title),
             ("path_placeholder", s.path_placeholder),
@@ -460,6 +466,7 @@ mod tests {
             ("browse_audio_video", s.browse_audio_video),
             ("browse_audio_only", s.browse_audio_only),
             ("options_title", s.options_title),
+            ("settings_title", s.settings_title),
             ("ui_language", s.ui_language),
             ("model_label", s.model_label),
             ("language_label", s.language_label),

@@ -28,13 +28,13 @@ use cohere_transcribe_desktop::download::{run_download, DownloadEvent};
 use cohere_transcribe_desktop::ffmpeg::FfmpegMediaPreparer;
 use cohere_transcribe_desktop::mock::{FakeMediaPreparer, MockTranscriber};
 use cohere_transcribe_desktop::progress::{
-    expected_total_seconds, format_elapsed, format_remaining, parse_ffmpeg_duration,
-    progress_fraction, stage_label,
+    expected_total_seconds, parse_ffmpeg_duration, progress_fraction,
 };
 use cohere_transcribe_desktop::render::{render_srt, render_txt, render_vtt};
 use cohere_transcribe_desktop::runner::{JobSpec, WorkerDrain, WorkerEvent, WorkerHandle};
 use cohere_transcribe_desktop::store::{model_spec, ModelStore};
 
+use crate::i18n::{fill, Strings, UiLang};
 use crate::text_input::PathTextInput;
 
 const MEDIA_EXTENSIONS: [&str; 13] = [
@@ -142,6 +142,7 @@ struct CompletedJob {
 /// popups) is currently open under Options.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DropdownKind {
+    UiLanguage,
     Model,
     Language,
     Mode,
@@ -185,6 +186,7 @@ pub struct TranscribeView {
     model: ModelSize,
     /// `"auto"` or a language code.
     lang_code: String,
+    ui_lang: UiLang,
     mode: TranscriptMode,
     word_timestamps: bool,
     capabilities: Capabilities,
@@ -314,6 +316,7 @@ impl TranscribeView {
             path_text: String::new(),
             model: ModelSize::default(),
             lang_code: "auto".to_string(),
+            ui_lang: UiLang::from_env(),
             mode: TranscriptMode::default(),
             word_timestamps: false,
             capabilities: Capabilities::default(),
@@ -350,6 +353,9 @@ impl TranscribeView {
             tick: 0,
             _quit_subscription: quit_subscription,
         };
+        let placeholder = view.ui_lang.strings().path_placeholder;
+        view.path_input
+            .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
         view.refresh_ready();
         view.worker.capabilities();
 
@@ -369,6 +375,25 @@ impl TranscribeView {
         .detach();
 
         view
+    }
+
+    /// Selected UI-language copy (Spec 13).
+    fn s(&self) -> &'static Strings {
+        self.ui_lang.strings()
+    }
+
+    fn is_rtl(&self) -> bool {
+        self.ui_lang.is_rtl()
+    }
+
+    /// Collapsed-accordion chevron, mirrored in RTL (▸ points the
+    /// "opening" way in each direction; ▾ is direction-neutral).
+    fn collapsed_chevron(&self) -> &'static str {
+        if self.is_rtl() {
+            "\u{25C2}"
+        } else {
+            "\u{25B8}"
+        }
     }
 
     /// One poll iteration: drains + input sync + conditional repaint.
@@ -459,13 +484,13 @@ impl TranscribeView {
 
     fn start_job(&mut self) {
         let Some(media) = self.selected_media() else {
-            self.error = Some("Choose a video or audio file first.".to_string());
+            self.error = Some(self.s().choose_file_first.to_string());
             self.notice = None;
             return;
         };
         if !self.ready_ok() {
             self.refresh_ready();
-            self.notice = Some("Checking readiness first…".to_string());
+            self.notice = Some(self.s().checking_readiness_first.to_string());
             self.error = None;
             return;
         }
@@ -530,9 +555,9 @@ impl TranscribeView {
         self.dl_cancel = Some(cancel);
         self.logs.clear();
         self.error = None;
-        self.notice = Some(format!(
-            "Downloading missing pieces ({} model)…",
-            model.dir_name()
+        self.notice = Some(fill(
+            self.s().downloading_missing_pieces,
+            &[("{model}", model.dir_name().to_string())],
         ));
     }
 
@@ -546,16 +571,19 @@ impl TranscribeView {
             match event {
                 DownloadEvent::Log(line) => self.logs.push(line),
                 DownloadEvent::Done(Ok(())) => {
-                    self.notice = Some("Download complete — ready to transcribe.".to_string());
+                    self.notice = Some(self.s().download_complete.to_string());
                     self.error = None;
                     done = true;
                 }
                 DownloadEvent::Done(Err(TranscribeError::Cancelled)) => {
-                    self.notice = Some("Download cancelled.".to_string());
+                    self.notice = Some(self.s().download_cancelled.to_string());
                     done = true;
                 }
                 DownloadEvent::Done(Err(e)) => {
-                    self.error = Some(format!("Download failed: {e}"));
+                    self.error = Some(fill(
+                        self.s().download_failed,
+                        &[("{error}", e.to_string())],
+                    ));
                     done = true;
                 }
             }
@@ -585,17 +613,14 @@ impl TranscribeView {
                     self.job_started = None;
                     self.current_duration = None;
                     self.job_model = None;
-                    self.error = Some(
-                        "The transcription worker exited unexpectedly. Restart the app."
-                            .to_string(),
-                    );
+                    self.error = Some(self.s().worker_exited.to_string());
                     self.notice = None;
                 }
                 if self.ready_pending() {
                     self.ready = Some((
                         self.model,
                         Err(TranscribeError::Io(
-                            "worker exited during readiness check".to_string(),
+                            self.s().worker_exited_ready_check.to_string(),
                         )),
                     ));
                 }
@@ -654,7 +679,7 @@ impl TranscribeView {
                             self.confirm_target = None;
                         }
                         Err(TranscribeError::Cancelled) => {
-                            self.notice = Some("Cancelled.".to_string());
+                            self.notice = Some(self.s().cancelled_notice.to_string());
                             self.pending_source = None;
                         }
                         Err(e) => {
@@ -697,10 +722,11 @@ impl TranscribeView {
             return;
         }
         let (tx, rx) = channel();
+        let (audio_video, audio_only) = (self.s().browse_audio_video, self.s().browse_audio_only);
         std::thread::spawn(move || {
             let picked = rfd::FileDialog::new()
-                .add_filter("Audio and video", &MEDIA_EXTENSIONS)
-                .add_filter("Audio files only", &AUDIO_EXTENSIONS)
+                .add_filter(audio_video, &MEDIA_EXTENSIONS)
+                .add_filter(audio_only, &AUDIO_EXTENSIONS)
                 .pick_file();
             let _ = tx.send(picked);
         });
@@ -720,8 +746,7 @@ impl TranscribeView {
             }
             Ok(None) => {
                 self.browse_rx = None;
-                self.notice =
-                    Some("No file chosen. You can also drop a file onto this window.".to_string());
+                self.notice = Some(self.s().no_file_chosen.to_string());
                 self.error = None;
             }
             Err(TryRecvError::Empty) => {}
@@ -740,9 +765,9 @@ impl TranscribeView {
         match save_decision(&target, confirmed) {
             SaveDecision::NeedsConfirm => {
                 self.confirm_target = Some(target.clone());
-                self.notice = Some(format!(
-                    "{} already exists — click Save again to overwrite it.",
-                    target.display()
+                self.notice = Some(fill(
+                    self.s().save_already_exists,
+                    &[("{path}", target.display().to_string())],
                 ));
                 self.error = None;
             }
@@ -755,11 +780,23 @@ impl TranscribeView {
                 match std::fs::write(&target, body) {
                     Ok(()) => {
                         self.confirm_target = None;
-                        self.notice = Some(format!("Saved .{ext} to {}", target.display()));
+                        self.notice = Some(fill(
+                            self.s().saved_to,
+                            &[
+                                ("{ext}", ext.to_string()),
+                                ("{path}", target.display().to_string()),
+                            ],
+                        ));
                         self.error = None;
                     }
                     Err(e) => {
-                        self.error = Some(format!("Could not save {}: {e}", target.display()));
+                        self.error = Some(fill(
+                            self.s().could_not_save,
+                            &[
+                                ("{path}", target.display().to_string()),
+                                ("{error}", e.to_string()),
+                            ],
+                        ));
                         self.notice = None;
                     }
                 }
@@ -773,16 +810,19 @@ impl TranscribeView {
             _ => false,
         };
         if armed {
-            format!("Click again to overwrite .{ext}!")
+            fill(
+                self.s().click_again_overwrite,
+                &[("{ext}", ext.to_string())],
+            )
         } else {
-            format!("Save .{ext}")
+            fill(self.s().save_button, &[("{ext}", ext.to_string())])
         }
     }
 
     /// Why the Transcribe button is unavailable, shown as a hover hint
     /// so a greyed-out button never leaves the user guessing (Spec 3).
     fn disabled_reason(&self) -> &'static str {
-        disabled_reason_for(self.is_busy(), self.ready_ok())
+        disabled_reason_for(self.is_busy(), self.ready_ok(), self.s())
     }
 
     fn copy_transcript(&mut self, cx: &mut Context<Self>) {
@@ -792,48 +832,57 @@ impl TranscribeView {
             .map(|c| c.transcript.text.clone())
             .unwrap_or_default();
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.notice = Some("Transcript copied to clipboard.".to_string());
+        self.notice = Some(self.s().copy_notice.to_string());
         self.error = None;
     }
 
     // --- Render sections (same order/copy as the egui layout) ---
 
     fn header_section(&self) -> Div {
+        let s = self.s();
+        let rtl = self.is_rtl();
         let mut header = div()
             .flex()
             .flex_col()
             .gap(px(6.))
             .w_full()
+            .when(rtl, |this| this.items_end())
             .child(
                 div()
                     .text_size(px(22.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(col(INK))
-                    .child("Turn a recording into text"),
+                    .when(rtl, |this| this.w_full().text_right())
+                    .child(s.header_title),
             )
             .child(
                 div()
                     .text_color(col(MUTED))
-                    .child("Works entirely on your computer — nothing is uploaded."),
+                    .when(rtl, |this| this.w_full().text_right())
+                    .child(s.header_subtitle),
             );
         if self.mock_mode {
-            header = header.child(div().text_color(col(AMBER_DARK)).child(
-                "Mock mode is on (COHERE_TRANSCRIBE_MOCK=1): results are fake, \
-                     no real transcription happens.",
-            ));
+            header = header.child(
+                div()
+                    .text_color(col(AMBER_DARK))
+                    .when(rtl, |this| this.w_full().text_right())
+                    .child(s.mock_banner),
+            );
         }
         header
     }
 
     fn step1_section(&self, cx: &mut Context<Self>) -> Div {
         let busy = self.is_busy();
+        let s = self.s();
+        let rtl = self.is_rtl();
         let top: Div = match self.selected_media() {
             Some(path) => {
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string());
-                let mut change = button_div("change-file", "Change…", !busy, false);
+                let mut change = button_div("change-file", s.change_file, !busy, false);
                 if !busy {
                     change = change.on_mouse_up(
                         MouseButton::Left,
@@ -846,6 +895,7 @@ impl TranscribeView {
                 div()
                     .flex()
                     .flex_row()
+                    .when(rtl, |this| this.flex_row_reverse())
                     .items_center()
                     .justify_between()
                     .gap(px(10.))
@@ -857,18 +907,25 @@ impl TranscribeView {
                             .gap(px(2.))
                             .flex_1()
                             .min_w(px(0.))
-                            .child(div().text_size(px(18.)).text_ellipsis().child(name))
+                            .child(
+                                div()
+                                    .text_size(px(18.))
+                                    .text_ellipsis()
+                                    .when(rtl, |this| this.text_right())
+                                    .child(name),
+                            )
                             .child(
                                 div()
                                     .text_color(col(MUTED))
                                     .text_ellipsis()
+                                    .when(rtl, |this| this.text_right())
                                     .child(path.display().to_string()),
                             ),
                     )
                     .child(change)
             }
             None => {
-                let mut choose = button_div("choose-file", "Choose a file…", !busy, false);
+                let mut choose = button_div("choose-file", s.choose_file, !busy, false);
                 if !busy {
                     choose = choose.on_mouse_up(
                         MouseButton::Left,
@@ -885,12 +942,8 @@ impl TranscribeView {
                     .gap(px(6.))
                     .w_full()
                     .py(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(18.))
-                            .child("Drop a video or audio file here"),
-                    )
-                    .child(div().text_color(col(MUTED)).child("or"))
+                    .child(div().text_size(px(18.)).child(s.drop_here))
+                    .child(div().text_color(col(MUTED)).child(s.or_word))
                     .child(choose)
             }
         };
@@ -899,7 +952,8 @@ impl TranscribeView {
             .child(
                 div()
                     .text_color(col(MUTED))
-                    .child("Or type or paste a path:"),
+                    .when(rtl, |this| this.w_full().text_right())
+                    .child(s.type_path_label),
             )
             .child(self.path_input.clone());
         div()
@@ -907,20 +961,26 @@ impl TranscribeView {
             .flex_col()
             .gap(px(6.))
             .w_full()
-            .child(step_title("1 \u{00B7} Choose a file"))
+            .child(step_title(s.step1_title, rtl))
             .child(card)
     }
 
     fn options_section(&self, cx: &mut Context<Self>) -> Div {
+        let rtl = self.is_rtl();
         let mut header = div()
             .id("options-toggle")
             .flex()
             .flex_row()
+            .when(rtl, |this| this.flex_row_reverse())
             .items_center()
             .gap(px(8.))
             .cursor_pointer()
-            .child(div().child(if self.options_open { "▾" } else { "▸" }))
-            .child(step_title("Options"));
+            .child(div().child(if self.options_open {
+                "▾"
+            } else {
+                self.collapsed_chevron()
+            }))
+            .child(step_title(self.s().options_title, rtl));
         header = header.on_mouse_up(
             MouseButton::Left,
             cx.listener(|this, _ev, _window, cx| {
@@ -944,20 +1004,29 @@ impl TranscribeView {
 
     fn options_card(&self, cx: &mut Context<Self>) -> Div {
         let busy = self.is_busy();
+        let s = self.s();
+        let rtl = self.is_rtl();
         let mut card = card_div(CARD, BORDER, false)
             .child(self.dropdown_row(
                 cx,
+                DropdownKind::UiLanguage,
+                s.ui_language,
+                self.ui_lang.label().to_string(),
+                "ui-language-dropdown",
+            ))
+            .child(self.dropdown_row(
+                cx,
                 DropdownKind::Model,
-                "Model",
-                self.model.label().to_string(),
+                s.model_label,
+                model_display_label(self.model, s).to_string(),
                 "model-dropdown",
             ))
             .child(self.dropdown_row(
                 cx,
                 DropdownKind::Language,
-                "Language",
+                s.language_label,
                 if self.lang_code == "auto" {
-                    "Auto-detect".to_string()
+                    s.auto_detect.to_string()
                 } else {
                     self.lang_code.clone()
                 },
@@ -966,10 +1035,10 @@ impl TranscribeView {
             .child(self.dropdown_row(
                 cx,
                 DropdownKind::Mode,
-                "Transcript style",
+                s.mode_label,
                 match self.mode {
-                    TranscriptMode::Verbatim => "Verbatim (exact words)".to_string(),
-                    TranscriptMode::Clean => "Clean (tidier sentences)".to_string(),
+                    TranscriptMode::Verbatim => s.verbatim_option.to_string(),
+                    TranscriptMode::Clean => s.clean_option.to_string(),
                 },
                 "mode-dropdown",
             ));
@@ -980,6 +1049,7 @@ impl TranscribeView {
             .id("word-timestamps-toggle")
             .flex()
             .flex_row()
+            .when(rtl, |this| this.flex_row_reverse())
             .items_center()
             .gap(px(8.))
             .child(
@@ -1002,7 +1072,7 @@ impl TranscribeView {
             .child(
                 div()
                     .text_color(if wt_enabled { col(INK) } else { col(MUTED) })
-                    .child("Include word timestamps (for subtitles)"),
+                    .child(s.word_timestamps_label),
             );
         if wt_enabled && !busy {
             toggle = toggle.cursor_pointer().on_mouse_up(
@@ -1013,25 +1083,24 @@ impl TranscribeView {
                 }),
             );
         } else if !wt_enabled {
-            toggle = with_hint(
-                toggle,
-                "This backend does not report word timestamps; \
-                 subtitle files fall back to plain-text cues.",
-            );
+            toggle = with_hint(toggle, s.word_timestamps_hint);
         }
         card = card.child(
             div()
                 .flex()
                 .flex_row()
+                .when(rtl, |this| this.flex_row_reverse())
                 .flex_wrap()
                 .items_center()
                 .gap(px(10.))
                 .w_full()
                 .child(toggle)
-                .child(div().text_color(col(MUTED)).child(format!(
-                    "{} model · {}",
-                    self.model.dir_name(),
-                    model_cost_text(self.model)
+                .child(div().text_color(col(MUTED)).child(fill(
+                    s.model_cost_line,
+                    &[
+                        ("{model}", self.model.dir_name().to_string()),
+                        ("{cost}", model_cost_text(self.model, s)),
+                    ],
                 ))),
         );
         card.when(busy, |this| this.opacity(0.6))
@@ -1047,10 +1116,12 @@ impl TranscribeView {
     ) -> Div {
         let busy = self.is_busy();
         let open = self.open_dropdown == Some(kind);
+        let rtl = self.is_rtl();
         let mut toggle = div()
             .id(toggle_id)
             .flex()
             .flex_row()
+            .when(rtl, |this| this.flex_row_reverse().text_right())
             .items_center()
             .justify_between()
             .w_full()
@@ -1082,11 +1153,49 @@ impl TranscribeView {
         let mut column = div().flex().flex_col().gap(px(6.)).flex_1().child(toggle);
         if open && !busy {
             column = column.child(match kind {
+                DropdownKind::UiLanguage => {
+                    let mut rows: Vec<Stateful<Div>> = Vec::new();
+                    for lang in [UiLang::En, UiLang::Ar, UiLang::Tr] {
+                        let id = match lang {
+                            UiLang::En => "ui-language-en",
+                            UiLang::Ar => "ui-language-ar",
+                            UiLang::Tr => "ui-language-tr",
+                        };
+                        let row = option_row(id, lang.label(), self.ui_lang == lang, rtl)
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(move |this, _ev, _window, cx| {
+                                    this.ui_lang = lang;
+                                    let placeholder = this.s().path_placeholder;
+                                    let input = this.path_input.clone();
+                                    input.update(cx, |input, cx| {
+                                        input.set_placeholder(placeholder, cx);
+                                    });
+                                    this.open_dropdown = None;
+                                    cx.notify();
+                                }),
+                            );
+                        rows.push(row);
+                    }
+                    div()
+                        .id("ui-language-options")
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .bg(col(CARD))
+                        .border_1()
+                        .border_color(col(BORDER))
+                        .rounded(px(10.))
+                        .p(px(4.))
+                        .shadow_md()
+                        .children(rows)
+                }
                 DropdownKind::Model => {
                     let nano = option_row(
                         "model-nano",
-                        ModelSize::Nano.label(),
+                        model_display_label(ModelSize::Nano, self.s()),
                         self.model == ModelSize::Nano,
+                        rtl,
                     )
                     .on_mouse_up(
                         MouseButton::Left,
@@ -1101,8 +1210,9 @@ impl TranscribeView {
                     );
                     let full = option_row(
                         "model-full",
-                        ModelSize::Full.label(),
+                        model_display_label(ModelSize::Full, self.s()),
                         self.model == ModelSize::Full,
+                        rtl,
                     )
                     .on_mouse_up(
                         MouseButton::Left,
@@ -1132,7 +1242,7 @@ impl TranscribeView {
                 DropdownKind::Language => {
                     let mut rows: Vec<Stateful<Div>> = Vec::new();
                     let mut values: Vec<(String, String)> =
-                        vec![("auto".to_string(), "Auto-detect".to_string())];
+                        vec![("auto".to_string(), self.s().auto_detect.to_string())];
                     for code in Language::SUPPORTED {
                         values.push((code.to_string(), code.to_string()));
                     }
@@ -1140,7 +1250,7 @@ impl TranscribeView {
                         let selected = self.lang_code == value;
                         let id = format!("language-{value}");
                         let row_value = value.clone();
-                        let row = option_row(id, &text, selected).on_mouse_up(
+                        let row = option_row(id, &text, selected, rtl).on_mouse_up(
                             MouseButton::Left,
                             cx.listener(move |this, _ev, _window, cx| {
                                 this.lang_code = row_value.clone();
@@ -1170,8 +1280,9 @@ impl TranscribeView {
                 DropdownKind::Mode => {
                     let verbatim = option_row(
                         "mode-verbatim",
-                        "Verbatim (exact words)",
+                        self.s().verbatim_option,
                         self.mode == TranscriptMode::Verbatim,
+                        rtl,
                     )
                     .on_mouse_up(
                         MouseButton::Left,
@@ -1183,8 +1294,9 @@ impl TranscribeView {
                     );
                     let clean = option_row(
                         "mode-clean",
-                        "Clean (tidier sentences)",
+                        self.s().clean_option,
                         self.mode == TranscriptMode::Clean,
+                        rtl,
                     )
                     .on_mouse_up(
                         MouseButton::Left,
@@ -1213,15 +1325,25 @@ impl TranscribeView {
         div()
             .flex()
             .flex_row()
+            .when(rtl, |this| this.flex_row_reverse())
             .items_start()
             .gap(px(10.))
             .w_full()
-            .child(div().w(px(118.)).flex_none().pt(px(6.)).child(label))
+            .child(
+                div()
+                    .w(px(118.))
+                    .flex_none()
+                    .pt(px(6.))
+                    .when(rtl, |this| this.text_right())
+                    .child(label),
+            )
             .child(column)
     }
 
     fn step2_section(&self, cx: &mut Context<Self>) -> Div {
         let busy = self.is_busy();
+        let s = self.s();
+        let rtl = self.is_rtl();
         let mut card = card_div(CARD, BORDER, false);
 
         if self.ready_pending() {
@@ -1229,31 +1351,44 @@ impl TranscribeView {
                 div()
                     .flex()
                     .flex_row()
+                    .when(rtl, |this| this.flex_row_reverse().text_right())
                     .items_center()
                     .gap(px(8.))
-                    .child("Checking that everything is ready…"),
+                    .w_full()
+                    .child(s.checking_everything_ready),
             );
         } else if let Some((_, Err(e))) = &self.ready {
             let downloadable = repairable_by_download(e);
-            card = card.child(div().text_color(col(ERROR_TEXT)).child(format!(
-                "Not ready yet: {e}. Downloaded files live in {}",
-                self.store.cache_root().display()
-            )));
+            card = card.child(
+                div()
+                    .text_color(col(ERROR_TEXT))
+                    .when(rtl, |this| this.text_right())
+                    .child(fill(
+                        s.not_ready_yet,
+                        &[
+                            ("{error}", e.to_string()),
+                            ("{path}", self.store.cache_root().display().to_string()),
+                        ],
+                    )),
+            );
             // Repair is also offered for a corrupt installed
             // binary that fails its probe (Spec 2 AC4).
             if downloadable && !self.mock_mode {
                 let mut row = div()
                     .flex()
                     .flex_row()
+                    .when(rtl, |this| this.flex_row_reverse())
                     .flex_wrap()
                     .items_center()
                     .gap(px(8.));
                 let mut download = button_div(
                     "download-missing",
-                    format!(
-                        "Download the missing pieces ({} model, {})",
-                        self.model.dir_name(),
-                        model_cost_text(self.model)
+                    fill(
+                        s.download_missing_button,
+                        &[
+                            ("{model}", self.model.dir_name().to_string()),
+                            ("{cost}", model_cost_text(self.model, s)),
+                        ],
                     ),
                     !busy,
                     false,
@@ -1270,7 +1405,7 @@ impl TranscribeView {
                 row = row.child(download);
                 if self.is_downloading() {
                     let mut cancel =
-                        button_div("cancel-download-ready", "Cancel download", true, false);
+                        button_div("cancel-download-ready", s.cancel_download, true, false);
                     cancel = cancel.on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|this, _ev, _window, cx| {
@@ -1283,17 +1418,32 @@ impl TranscribeView {
                 card = card.child(row);
             }
         } else if self.ready_ok() {
-            card = card.child(div().text_color(col(MUTED)).child("Ready to transcribe."));
+            card = card.child(
+                div()
+                    .text_color(col(MUTED))
+                    .when(rtl, |this| this.text_right())
+                    .child(s.ready_to_transcribe),
+            );
         }
         // Exactly one banner at a time: error wins.
         if let Some(err) = &self.error {
-            card = card.child(div().text_color(col(ERROR_TEXT)).child(err.clone()));
+            card = card.child(
+                div()
+                    .text_color(col(ERROR_TEXT))
+                    .when(rtl, |this| this.text_right())
+                    .child(err.clone()),
+            );
         } else if let Some(note) = &self.notice {
-            card = card.child(div().text_color(col(OK_TEXT)).child(note.clone()));
+            card = card.child(
+                div()
+                    .text_color(col(OK_TEXT))
+                    .when(rtl, |this| this.text_right())
+                    .child(note.clone()),
+            );
         }
 
         if self.is_downloading() {
-            let mut cancel = button_div("cancel-download", "Cancel download", true, false);
+            let mut cancel = button_div("cancel-download", s.cancel_download, true, false);
             cancel = cancel.on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _ev, _window, cx| {
@@ -1305,13 +1455,14 @@ impl TranscribeView {
                 div()
                     .flex()
                     .flex_row()
+                    .when(rtl, |this| this.flex_row_reverse())
                     .items_center()
                     .gap(px(8.))
-                    .child("Downloading… progress shows in Details below.")
+                    .child(s.downloading_hint)
                     .child(cancel),
             );
         } else if let RunState::Running { stage, .. } = &self.state {
-            let label = stage.as_ref().map(stage_label).unwrap_or_default();
+            let label = stage_label_local(stage.as_ref(), s);
             let elapsed = self.job_started.map(|t| t.elapsed()).unwrap_or_default();
             // Spec 11: the same expected-total model drives both the
             // bar and the remaining label, so they can never contradict.
@@ -1325,14 +1476,21 @@ impl TranscribeView {
             let mut row = div()
                 .flex()
                 .flex_row()
+                .when(rtl, |this| this.flex_row_reverse())
                 .items_center()
                 .gap(px(8.))
                 .w_full()
-                .child(format!("{label} ({})", format_elapsed(elapsed)));
-            if let Some(remaining) = format_remaining(elapsed, expected) {
+                .child(fill(
+                    s.progress_line,
+                    &[
+                        ("{label}", label),
+                        ("{elapsed}", elapsed_label_local(s, elapsed)),
+                    ],
+                ));
+            if let Some(remaining) = remaining_label_local(s, elapsed, expected) {
                 row = row.child(div().text_color(col(MUTED)).child(remaining));
             }
-            let mut cancel = button_div("cancel-job", "Cancel", true, false);
+            let mut cancel = button_div("cancel-job", s.cancel_job, true, false);
             cancel = cancel.on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _ev, _window, cx| {
@@ -1347,6 +1505,7 @@ impl TranscribeView {
                         .w_full()
                         .h(px(12.))
                         .rounded(px(6.))
+                        .when(rtl, |this| this.flex().flex_row_reverse())
                         .bg(col(AMBER_TINT))
                         .child(
                             div()
@@ -1359,7 +1518,7 @@ impl TranscribeView {
                 .child(row);
         } else {
             let can_start = !busy && self.ready_ok() && self.selected_media().is_some();
-            let mut button = button_div("transcribe", "Transcribe to text", can_start, true)
+            let mut button = button_div("transcribe", s.transcribe_button, can_start, true)
                 .w_full()
                 .h(px(44.));
             if can_start {
@@ -1380,7 +1539,7 @@ impl TranscribeView {
             .flex_col()
             .gap(px(6.))
             .w_full()
-            .child(step_title("2 \u{00B7} Transcribe to text"))
+            .child(step_title(s.step2_title, rtl))
             .child(card)
     }
 
@@ -1471,10 +1630,12 @@ impl TranscribeView {
     /// maximize / close buttons. Dragging it moves the window
     /// (`start_window_move`); double-click toggles maximize.
     fn titlebar_section(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let rtl = self.is_rtl();
         let mut bar = div()
             .id("titlebar")
             .flex()
             .flex_row()
+            .when(rtl, |this| this.flex_row_reverse())
             .items_center()
             .gap(px(8.))
             .w_full()
@@ -1497,7 +1658,8 @@ impl TranscribeView {
                 div()
                     .font_weight(FontWeight::MEDIUM)
                     .text_size(px(14.))
-                    .child("Cohere Transcribe"),
+                    .when(rtl, |this| this.text_right())
+                    .child(self.s().app_title),
             )
             .child(div().flex_1());
         // Window-control buttons are ours to draw under client
@@ -1567,14 +1729,19 @@ impl TranscribeView {
     }
 
     fn result_section(&self, cx: &mut Context<Self>) -> Div {
+        let s = self.s();
+        let rtl = self.is_rtl();
         let (source_text, transcript_text) = match &self.completed {
             Some(done) => (
-                format!("Transcribed from {}", done.source.display()),
+                fill(
+                    s.transcribed_from,
+                    &[("{path}", done.source.display().to_string())],
+                ),
                 done.transcript.text.clone(),
             ),
             None => (String::new(), String::new()),
         };
-        let mut copy = button_div("copy-text", "Copy text", true, false);
+        let mut copy = button_div("copy-text", s.copy_text, true, false);
         copy = copy.on_mouse_up(
             MouseButton::Left,
             cx.listener(|this, _ev, _window, cx| {
@@ -1585,12 +1752,13 @@ impl TranscribeView {
         let mut row = div()
             .flex()
             .flex_row()
+            .when(rtl, |this| this.flex_row_reverse())
             .flex_wrap()
             .items_center()
             .gap(px(8.))
             .w_full()
             .child(copy)
-            .child(div().child("Save as:"));
+            .child(div().child(s.save_as));
         let can_save = !self.is_running() && self.completed.is_some();
         for ext in ["txt", "srt", "vtt"] {
             let id = match ext {
@@ -1615,10 +1783,15 @@ impl TranscribeView {
             .flex_col()
             .gap(px(6.))
             .w_full()
-            .child(step_title("Your transcript is ready"))
+            .child(step_title(s.result_title, rtl))
             .child(
                 card_div(CARD, AMBER, true)
-                    .child(div().text_color(col(MUTED)).child(source_text))
+                    .child(
+                        div()
+                            .text_color(col(MUTED))
+                            .when(rtl, |this| this.w_full().text_right())
+                            .child(source_text),
+                    )
                     .child({
                         let bar = self.scrollbar(
                             ScrollKind::Result,
@@ -1639,7 +1812,12 @@ impl TranscribeView {
                                     .w_full()
                                     // Logical order; shaping is display-only in
                                     // gpui (cosmic-text), saved text is untouched.
-                                    .child(div().child(transcript_text)),
+                                    // Alignment follows the UI direction only.
+                                    .child(
+                                        div()
+                                            .when(rtl, |this| this.w_full().text_right())
+                                            .child(transcript_text),
+                                    ),
                             )
                             .when_some(bar, |this, bar| this.child(bar))
                     })
@@ -1648,15 +1826,25 @@ impl TranscribeView {
     }
 
     fn details_section(&self, cx: &mut Context<Self>) -> Div {
+        let rtl = self.is_rtl();
         let mut header = div()
             .id("details-toggle")
             .flex()
             .flex_row()
+            .when(rtl, |this| this.flex_row_reverse())
             .items_center()
             .gap(px(8.))
             .cursor_pointer()
-            .child(div().child(if self.details_open { "▾" } else { "▸" }))
-            .child(div().child("Details and activity log"));
+            .child(div().child(if self.details_open {
+                "▾"
+            } else {
+                self.collapsed_chevron()
+            }))
+            .child(
+                div()
+                    .when(rtl, |this| this.text_right())
+                    .child(self.s().details_title),
+            );
         header = header.on_mouse_up(
             MouseButton::Left,
             cx.listener(|this, _ev, _window, cx| {
@@ -1669,7 +1857,8 @@ impl TranscribeView {
             section = section.child(
                 div()
                     .text_color(col(MUTED))
-                    .child("Download progress and technical messages appear here."),
+                    .when(rtl, |this| this.w_full().text_right())
+                    .child(self.s().details_hint),
             );
             if !self.logs.is_empty() {
                 let mut lines = div().flex().flex_col().w_full();
@@ -1858,25 +2047,91 @@ fn repairable_by_download(err: &TranscribeError) -> bool {
 /// Download size + approximate RAM cost of a model, from the pinned
 /// manifest (Spec 2 AC9: the Full model's cost is visible before the
 /// user commits to a 4.3 GB download).
-fn model_cost_text(size: ModelSize) -> String {
+fn model_cost_text(size: ModelSize, strings: &Strings) -> String {
     let total: u64 = model_spec(size).files.iter().map(|f| f.size).sum();
     let gb = total as f64 / 1_000_000_000.0;
     let ram = match size {
-        ModelSize::Nano => "~4 GB RAM",
-        ModelSize::Full => "~13 GB RAM",
+        ModelSize::Nano => strings.nano_ram,
+        ModelSize::Full => strings.full_ram,
     };
-    format!("{gb:.1} GB download · {ram}")
+    fill(
+        strings.model_cost,
+        &[("{gb}", format!("{gb:.1}")), ("{ram}", ram.to_string())],
+    )
+}
+
+/// Model picker label in the selected UI language (Nano/Full and the
+/// parameter counts are proper nouns/numbers and stay as-is).
+fn model_display_label(size: ModelSize, strings: &Strings) -> &'static str {
+    match size {
+        ModelSize::Nano => strings.model_nano_label,
+        ModelSize::Full => strings.model_full_label,
+    }
+}
+
+/// Stage label in the selected UI language (Spec 13): the lib
+/// `progress::stage_label` strings are shared with tests, so the view
+/// maps the stage itself; the EN output is identical to the lib's.
+fn stage_label_local(stage: Option<&Stage>, strings: &Strings) -> String {
+    match stage {
+        Some(Stage::ExtractingAudio) => strings.stage_extracting.to_string(),
+        Some(Stage::LoadingModel(model)) => fill(
+            strings.stage_loading,
+            &[("{model}", model.dir_name().to_string())],
+        ),
+        Some(Stage::Transcribing) => strings.stage_transcribing.to_string(),
+        Some(Stage::Done) => strings.stage_done.to_string(),
+        None => String::new(),
+    }
+}
+
+/// Elapsed label (`45s elapsed` / `1:05 elapsed` in EN) in the selected
+/// UI language; same values as the lib `format_elapsed`.
+fn elapsed_label_local(strings: &Strings, elapsed: Duration) -> String {
+    let secs = elapsed.as_secs();
+    if secs < 60 {
+        fill(strings.elapsed_seconds, &[("{secs}", secs.to_string())])
+    } else {
+        fill(
+            strings.elapsed_minutes,
+            &[
+                ("{minutes}", (secs / 60).to_string()),
+                ("{seconds}", format!("{:02}", secs % 60)),
+            ],
+        )
+    }
+}
+
+/// Remaining estimate (`~m:ss left (estimate)` / `Finishing…` in EN) in
+/// the selected UI language; same values as the lib `format_remaining`.
+fn remaining_label_local(
+    strings: &Strings,
+    elapsed: Duration,
+    expected: Option<f64>,
+) -> Option<String> {
+    let expected = expected?;
+    if elapsed.as_secs_f64() >= expected {
+        return Some(strings.finishing.to_string());
+    }
+    let remaining_secs = (expected - elapsed.as_secs_f64()).ceil() as u64;
+    Some(fill(
+        strings.remaining_estimate,
+        &[
+            ("{minutes}", (remaining_secs / 60).to_string()),
+            ("{seconds}", format!("{:02}", remaining_secs % 60)),
+        ],
+    ))
 }
 
 /// Why the Transcribe button is unavailable (free-function form so the
 /// pinned strings can be tested without a window/context).
-fn disabled_reason_for(busy: bool, ready_ok: bool) -> &'static str {
+fn disabled_reason_for(busy: bool, ready_ok: bool, strings: &Strings) -> &'static str {
     if busy {
-        "Please wait for the current task to finish."
+        strings.disabled_busy
     } else if !ready_ok {
-        "Fix the problem shown above to enable transcription."
+        strings.disabled_not_ready
     } else {
-        "Choose a file in Step 1 first."
+        strings.disabled_choose_file
     }
 }
 
@@ -1907,19 +2162,26 @@ fn card_div(fill_c: [u8; 3], border_c: [u8; 3], strong: bool) -> Div {
 }
 
 /// A step heading ("Step 1 · …") in the body ink.
-fn step_title(text: &str) -> Div {
+fn step_title(text: &str, rtl: bool) -> Div {
     div()
         .text_size(px(16.))
         .text_color(col(INK))
+        .when(rtl, |this| this.text_right())
         .child(text.to_string())
 }
 
 /// One dropdown option row (selected rows get a bullet + medium weight).
-fn option_row(id: impl Into<SharedString>, label: &str, selected: bool) -> Stateful<Div> {
+fn option_row(
+    id: impl Into<SharedString>,
+    label: &str,
+    selected: bool,
+    rtl: bool,
+) -> Stateful<Div> {
     let mut row = div()
         .id(id.into())
         .flex()
         .flex_row()
+        .when(rtl, |this| this.flex_row_reverse().text_right())
         .items_center()
         .w_full()
         .px(px(10.))
@@ -2104,25 +2366,26 @@ mod tests {
         // Reason strings are user-facing; pin them so they don't regress to
         // a misleading "download" hint for non-download problems.
         // Ready + no file selected -> ask to choose a file.
+        let strings = &crate::i18n::EN;
         assert_eq!(
-            disabled_reason_for(false, true),
+            disabled_reason_for(false, true, strings),
             "Choose a file in Step 1 first."
         );
 
         // Not ready -> point at the problem above (not "download").
-        let reason = disabled_reason_for(false, false);
+        let reason = disabled_reason_for(false, false, strings);
         assert!(reason.contains("Fix the problem shown above"));
         assert!(!reason.to_lowercase().contains("download"));
 
         // Busy wins over everything.
-        assert!(disabled_reason_for(true, true).contains("wait"));
-        assert!(disabled_reason_for(true, false).contains("wait"));
+        assert!(disabled_reason_for(true, true, strings).contains("wait"));
+        assert!(disabled_reason_for(true, false, strings).contains("wait"));
     }
 
     #[test]
     fn model_cost_text_shows_download_size() {
-        let nano = model_cost_text(ModelSize::Nano);
-        let full = model_cost_text(ModelSize::Full);
+        let nano = model_cost_text(ModelSize::Nano, &crate::i18n::EN);
+        let full = model_cost_text(ModelSize::Full, &crate::i18n::EN);
         assert!(nano.starts_with("0.9 GB"), "{nano}");
         assert!(full.starts_with("4.3 GB"), "{full}");
         assert!(full.contains("13 GB RAM"), "{full}");

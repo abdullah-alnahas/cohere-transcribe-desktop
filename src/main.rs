@@ -7,6 +7,7 @@
 //! cleanup (cancel job/download, shut the worker down).
 
 mod app;
+mod i18n;
 mod text_input;
 
 use std::borrow::Cow;
@@ -58,13 +59,18 @@ fn main() {
         })
         .detach();
 
+        // Startup UI language (Spec 13): env override, else English.
+        // The view re-reads the same env var, so title/placeholder here
+        // match its initial copy; switching language in Options updates
+        // the placeholder via the view.
+        let ui_strings = i18n::UiLang::from_env().strings();
         let bounds = Bounds::centered(None, size(px(780.), px(700.)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(520.), px(420.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Cohere Transcribe".into()),
+                    title: Some(ui_strings.app_title.into()),
                     ..Default::default()
                 }),
                 // Linux: draw our own titlebar (drag strip + window
@@ -76,7 +82,7 @@ fn main() {
             },
             |window, cx| {
                 let path_input =
-                    cx.new(|cx| text_input::PathTextInput::new("e.g. /path/to/recording.mp4", cx));
+                    cx.new(|cx| text_input::PathTextInput::new(ui_strings.path_placeholder, cx));
                 // Focus the path field on open (the input example does
                 // the same after `open_window` resolves; here the
                 // builder closure already has the window).

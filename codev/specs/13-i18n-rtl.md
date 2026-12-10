@@ -35,21 +35,21 @@ right-aligned labels, no broken mixing with transcript text.
   override); storing the choice to disk is future work.
 
 ## Acceptance criteria
-- [ ] AC1: Interface-language selector (en/ar/tr) in Options; env
+- [x] AC1: Interface-language selector (en/ar/tr) in Options; env
   override `COHERE_TRANSCRIBE_UI_LANG` forces the startup language.
-- [ ] AC2: Every user-facing UI string inventoried from the egui app
+- [x] AC2: Every user-facing UI string inventoried from the egui app
   exists in all three languages (no English leakage in ar/tr except
   proper nouns/file paths/model names).
-- [ ] AC3: Arabic mode: chrome mirrored (rows reversed, text
+- [x] AC3: Arabic mode: chrome mirrored (rows reversed, text
   right-aligned), Arabic copy correct and joined, transcript panel
   and result still render Arabic content correctly; Turkish mode:
   strings correct incl. İ/i/ş/ğ characters.
-- [ ] AC4: Transcription language (ASR) dropdown unaffected; mock
+- [x] AC4: Transcription language (ASR) dropdown unaffected; mock
   and real runs work in all three UI languages.
-- [ ] AC5: `cargo test` green, clippy -D warnings clean, fmt clean,
+- [x] AC5: `cargo test` green, clippy -D warnings clean, fmt clean,
   cargo shear clean. Unit tests pin: all three tables complete
   (non-empty fields), dir mapping (ar→RTL, en/tr→LTR), env override
   parsing.
-- [ ] AC6: Xvfb click-through screenshots: same flow in ar and tr
+- [x] AC6: Xvfb click-through screenshots: same flow in ar and tr
   (plus en regression), saved under `codev/resources/`.
-- [ ] AC7: Review doc written; release binary rebuilt.
+- [x] AC7: Review doc written; release binary rebuilt.

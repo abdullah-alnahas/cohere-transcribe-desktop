@@ -56,20 +56,20 @@ best practices for comparable local-transcription desktop apps
   paths from store.rs, download sizes from model_spec).
 
 ## Acceptance criteria
-- [ ] AC1: README rewritten per structure above (hero, badges,
+- [x] AC1: README rewritten per structure above (hero, badges,
   platforms, features, download table, quickstart, screenshots,
   privacy, models, languages, status, building, troubleshooting,
   development, contributing, credits/license).
-- [ ] AC2: All facts verified: nightly toolchain, apt deps, test count,
+- [x] AC2: All facts verified: nightly toolchain, apt deps, test count,
   env vars (TRANSCRIBE_BIN, FFMPEG_BIN, COHERE_TRANSCRIBE_CACHE,
   COHERE_TRANSCRIBE_MOCK), cache layout, model sizes/languages, formats.
-- [ ] AC3: Fresh screenshots (EN hero, AR RTL, running) in
+- [x] AC3: Fresh screenshots (EN hero, AR RTL, running) in
   assets/screenshots/, <300 KB each, alt text, relative paths; logo
   shown in hero.
-- [ ] AC4: "Offline" claims always carry the one-time-download caveat;
+- [x] AC4: "Offline" claims always carry the one-time-download caveat;
   ffmpeg prerequisite unambiguous; unsigned warnings present; Windows
   backend caveat present; no diarization/translation implied.
-- [ ] AC5: CONTRIBUTING.md created (short), linked from README.
-- [ ] AC6: README renders (markdown lint if available / visual check
+- [x] AC5: CONTRIBUTING.md created (short), linked from README.
+- [x] AC6: README renders (markdown lint if available / visual check
   via gh preview not possible — at minimum balanced fences, working
   relative links verified with ls); review doc; committed.

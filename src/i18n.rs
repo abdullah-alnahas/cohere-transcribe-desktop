@@ -113,6 +113,14 @@ pub struct Strings {
     pub save_as: &'static str,
     pub details_title: &'static str,
     pub details_hint: &'static str,
+    /// Spec 19 queue/batch strings.
+    pub queue_title: &'static str,
+    pub add_to_queue: &'static str,
+    pub remove_from_queue: &'static str,
+    /// `Added to queue: {name}`
+    pub queue_added: &'static str,
+    /// `Queue {current} of {total}: {label}`
+    pub queue_progress: &'static str,
 }
 
 pub const EN: Strings = Strings {
@@ -191,6 +199,11 @@ pub const EN: Strings = Strings {
     save_as: "Save as:",
     details_title: "Details and activity log",
     details_hint: "Download progress and technical messages appear here.",
+    queue_title: "Queue",
+    add_to_queue: "Add to queue",
+    remove_from_queue: "Remove from queue",
+    queue_added: "Added to queue: {name}",
+    queue_progress: "Queue {current} of {total}: {label}",
 };
 
 pub const AR: Strings = Strings {
@@ -268,6 +281,11 @@ pub const AR: Strings = Strings {
     save_as: "حفظ باسم:",
     details_title: "التفاصيل وسجل النشاط",
     details_hint: "يظهر هنا تقدّم التنزيل والرسائل التقنية.",
+    queue_title: "قائمة الانتظار",
+    add_to_queue: "أضف إلى قائمة الانتظار",
+    remove_from_queue: "أزل من قائمة الانتظار",
+    queue_added: "أُضيف إلى قائمة الانتظار: {name}",
+    queue_progress: "العنصر {current} من {total} في قائمة الانتظار: {label}",
 };
 
 pub const TR: Strings = Strings {
@@ -346,6 +364,11 @@ pub const TR: Strings = Strings {
     save_as: "Farklı kaydet:",
     details_title: "Ayrıntılar ve etkinlik günlüğü",
     details_hint: "İndirme ilerlemesi ve teknik iletiler burada görünür.",
+    queue_title: "Kuyruk",
+    add_to_queue: "Kuyruğa ekle",
+    remove_from_queue: "Kuyruktan kaldır",
+    queue_added: "Kuyruğa eklendi: {name}",
+    queue_progress: "Kuyrukta {current}/{total}: {label}",
 };
 
 /// Interface language selected in the settings popover (Spec 16).
@@ -504,7 +527,7 @@ pub fn fill(template: &str, replacements: &[(&str, String)]) -> String {
 mod tests {
     use super::*;
 
-    fn every_field(s: &Strings) -> [(&'static str, &'static str); 73] {
+    fn every_field(s: &Strings) -> [(&'static str, &'static str); 78] {
         [
             ("app_title", s.app_title),
             ("path_placeholder", s.path_placeholder),
@@ -579,6 +602,11 @@ mod tests {
             ("save_as", s.save_as),
             ("details_title", s.details_title),
             ("details_hint", s.details_hint),
+            ("queue_title", s.queue_title),
+            ("add_to_queue", s.add_to_queue),
+            ("remove_from_queue", s.remove_from_queue),
+            ("queue_added", s.queue_added),
+            ("queue_progress", s.queue_progress),
         ]
     }
 

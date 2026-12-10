@@ -40,19 +40,19 @@ run with the current settings.
   the current job (remaining items stay queued).
 
 ## Acceptance criteria
-- [ ] AC1: Add two files via "Add to queue" (or multi-drop); queue
+- [x] AC1: Add two files via "Add to queue" (or multi-drop); queue
   list shows both with remove buttons; Transcribe processes them in
   order without further clicks.
-- [ ] AC2: Each successful batch job auto-saves `<stem>.txt` next to
+- [x] AC2: Each successful batch job auto-saves `<stem>.txt` next to
   its source when absent; pre-existing `<stem>.txt` is never
   overwritten; final result remains in the panel.
-- [ ] AC3: Cancel during a batch stops the current job and empties
+- [x] AC3: Cancel during a batch stops the current job and empties
   the queue.
-- [ ] AC4: Single-file flow unchanged (no queue involved => no
+- [x] AC4: Single-file flow unchanged (no queue involved => no
   auto-save, same result panel).
-- [ ] AC5: Duplicate adds are ignored; removing a queued item drops
+- [x] AC5: Duplicate adds are ignored; removing a queued item drops
   exactly that item.
-- [ ] AC6: New strings are complete in EN/AR/TR with token parity;
+- [x] AC6: New strings are complete in EN/AR/TR with token parity;
   Arabic queue progress is bidi-coherent (isolated numbers).
 
 ## Out of scope

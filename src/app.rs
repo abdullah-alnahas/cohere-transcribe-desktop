@@ -217,6 +217,9 @@ struct PollSnapshot {
     has_completed: bool,
     word_timestamps: bool,
     model: ModelSize,
+    queue_len: usize,
+    batch_current: usize,
+    batch_total: usize,
 }
 
 /// Which scrollable region a custom scrollbar thumb belongs to.
@@ -266,6 +269,12 @@ pub struct TranscribeView {
     confirm_target: Option<PathBuf>,
     notice: Option<String>,
     error: Option<String>,
+    /// Pending batch files (Spec 19), front first; the running file
+    /// is not in here. Empty = single-job flow.
+    queue: Vec<std::path::PathBuf>,
+    /// 1-based position/total while a batch runs; 0/0 = inactive.
+    batch_current: usize,
+    batch_total: usize,
     /// Transcript fragments received so far for the running job
     /// (Spec 9 live panel); cleared when a job starts/ends.
     live_transcript: String,
@@ -395,6 +404,9 @@ impl TranscribeView {
             worker_dead: false,
             mock_mode,
             path_text: String::new(),
+            queue: Vec::new(),
+            batch_current: 0,
+            batch_total: 0,
             model: persisted.model.unwrap_or_default(),
             lang_code,
             ui_lang: UiLang::from_env_opt()
@@ -541,6 +553,9 @@ impl TranscribeView {
             has_completed: self.completed.is_some(),
             word_timestamps: self.capabilities.word_timestamps,
             model: self.model,
+            queue_len: self.queue.len(),
+            batch_current: self.batch_current,
+            batch_total: self.batch_total,
         }
     }
 
@@ -585,12 +600,75 @@ impl TranscribeView {
         self.is_running() || self.is_downloading()
     }
 
+    /// Start the queued batch (Spec 19) or, with an empty queue, the
+    /// single Step-1 file exactly as before.
     fn start_job(&mut self) {
-        let Some(media) = self.selected_media() else {
+        if !self.queue.is_empty() {
+            if !self.ready_ok() {
+                self.refresh_ready();
+                self.notice = Some(self.s().checking_readiness_first.to_string());
+                self.error = None;
+                return;
+            }
+            let media = self.queue.remove(0);
+            self.batch_total = self.queue.len() + 1;
+            self.batch_current = 1;
+            self.start_job_for(media);
+        } else if let Some(media) = self.selected_media() {
+            self.batch_current = 0;
+            self.batch_total = 0;
+            self.start_job_for(media);
+        } else {
             self.error = Some(self.s().choose_file_first.to_string());
             self.notice = None;
+        }
+    }
+
+    /// Enqueue the Step-1 file (Spec 19) and clear the field for the
+    /// next pick. Duplicates are ignored by `queue_add`.
+    fn enqueue_current(&mut self, cx: &mut Context<Self>) {
+        let Some(media) = self.selected_media() else {
             return;
         };
+        if queue_add(&mut self.queue, media.clone()) {
+            let name = media
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| media.display().to_string());
+            self.notice = Some(self.s().render(
+                self.s().queue_added,
+                &[("{name}", name)],
+                self.is_rtl(),
+            ));
+            self.error = None;
+            self.apply_path_text(String::new(), cx);
+        }
+    }
+
+    /// After a batch job finishes (Spec 19): start the next queued
+    /// file, or end the batch. Cancel clears the whole queue; a
+    /// readiness loss stops the batch with items still queued.
+    fn advance_queue(&mut self, cancelled: bool) {
+        if cancelled {
+            self.queue.clear();
+            self.batch_current = 0;
+            self.batch_total = 0;
+            return;
+        }
+        if self.batch_total == 0 {
+            return;
+        }
+        if self.queue.is_empty() || !self.ready_ok() {
+            self.batch_current = 0;
+            self.batch_total = 0;
+            return;
+        }
+        let next = self.queue.remove(0);
+        self.batch_current += 1;
+        self.start_job_for(next);
+    }
+
+    fn start_job_for(&mut self, media: std::path::PathBuf) {
         if !self.ready_ok() {
             self.refresh_ready();
             self.notice = Some(self.s().checking_readiness_first.to_string());
@@ -634,6 +712,12 @@ impl TranscribeView {
         if let RunState::Running { cancel, .. } = &self.state {
             cancel.cancel();
         }
+        // Spec 19: cancelling aborts the whole batch (the pending
+        // queue is cleared when the Cancelled completion lands, and
+        // also here so the list empties immediately).
+        self.queue.clear();
+        self.batch_current = 0;
+        self.batch_total = 0;
     }
 
     fn cancel_download(&self) {
@@ -713,6 +797,9 @@ impl TranscribeView {
                 if self.is_running() {
                     self.state = RunState::Idle;
                     self.current_job = None;
+                    self.queue.clear();
+                    self.batch_current = 0;
+                    self.batch_total = 0;
                     self.pending_source = None;
                     self.live_transcript.clear();
                     self.job_started = None;
@@ -775,6 +862,8 @@ impl TranscribeView {
                         continue;
                     }
                     self.current_job = None;
+                    let mut was_cancelled = false;
+                    let mut batch_log: Option<String> = None;
                     match result {
                         Ok(transcript) => {
                             if let Some(source) = self.pending_source.take() {
@@ -782,8 +871,31 @@ impl TranscribeView {
                                 self.result_just_shown = true;
                             }
                             self.confirm_target = None;
+                            // Spec 19: batch successes auto-save beside
+                            // the source (never overwriting) so earlier
+                            // items are not lost when the next job's
+                            // result replaces the panel.
+                            if self.batch_total > 0 {
+                                if let Some(done) = &self.completed {
+                                    let dest = dest_for(&done.source, "txt");
+                                    batch_log = Some(if dest.exists() {
+                                        format!("queue: kept existing {}", dest.display())
+                                    } else {
+                                        match std::fs::write(&dest, render_txt(&done.transcript)) {
+                                            Ok(()) => {
+                                                format!("queue: saved {}", dest.display())
+                                            }
+                                            Err(e) => format!(
+                                                "queue: could not save {}: {e}",
+                                                dest.display()
+                                            ),
+                                        }
+                                    });
+                                }
+                            }
                         }
                         Err(TranscribeError::Cancelled) => {
+                            was_cancelled = true;
                             self.notice = Some(self.s().cancelled_notice.to_string());
                             self.pending_source = None;
                         }
@@ -801,6 +913,13 @@ impl TranscribeView {
                     self.job_started = None;
                     self.current_duration = None;
                     self.job_model = None;
+                    // Spec 19: start the next queued job (if any);
+                    // starting clears `completed`/logs, so re-add the
+                    // auto-save line afterwards.
+                    self.advance_queue(was_cancelled);
+                    if let Some(line) = batch_log {
+                        self.logs.push(line);
+                    }
                 }
                 WorkerEvent::Ready { model, result } => {
                     if model == self.model {
@@ -1093,6 +1212,18 @@ impl TranscribeView {
                     .child(choose)
             }
         };
+        // Spec 19: enqueue the current file for batch transcription.
+        let can_enqueue = !busy && self.selected_media().is_some();
+        let mut add_button = button_div("add-to-queue", s.add_to_queue, can_enqueue, false);
+        if can_enqueue {
+            add_button = add_button.on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev, _window, cx| {
+                    this.enqueue_current(cx);
+                    cx.notify();
+                }),
+            );
+        }
         let card = card_div(CARD, BORDER, false)
             .child(top)
             .child(
@@ -1101,7 +1232,15 @@ impl TranscribeView {
                     .when(rtl, |this| this.w_full().text_right())
                     .child(s.type_path_label),
             )
-            .child(self.path_input.clone());
+            .child(self.path_input.clone())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .when(rtl, |this| this.flex_row_reverse())
+                    .w_full()
+                    .child(add_button),
+            );
         div()
             .flex()
             .flex_col()
@@ -1447,6 +1586,57 @@ impl TranscribeView {
             .child(column)
     }
 
+    /// Pending batch files (Spec 19): one row per queued path with a
+    /// remove button. Only rendered when the queue is non-empty.
+    fn queue_section(&self, cx: &mut Context<Self>) -> Div {
+        let s = self.s();
+        let rtl = self.is_rtl();
+        let mut card = card_div(CARD, BORDER, false);
+        for (i, path) in self.queue.iter().enumerate() {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            let id = format!("queue-remove-{i}");
+            let mut remove = button_div(&id, "×", true, false);
+            remove = with_hint(remove, s.remove_from_queue).on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, _ev, _window, cx| {
+                    if i < this.queue.len() {
+                        this.queue.remove(i);
+                    }
+                    cx.notify();
+                }),
+            );
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .when(rtl, |this| this.flex_row_reverse())
+                    .items_center()
+                    .gap(px(8.))
+                    .w_full()
+                    .child(div().text_color(col(MUTED)).child(format!("{}.", i + 1)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_ellipsis()
+                            .when(rtl, |this| this.text_right())
+                            .child(name),
+                    )
+                    .child(remove),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .w_full()
+            .child(step_title(s.queue_title, rtl))
+            .child(card)
+    }
+
     fn step2_section(&self, cx: &mut Context<Self>) -> Div {
         let busy = self.is_busy();
         let s = self.s();
@@ -1571,7 +1761,22 @@ impl TranscribeView {
                     .child(cancel),
             );
         } else if let RunState::Running { stage, .. } = &self.state {
-            let label = stage_label_local(stage.as_ref(), s, rtl);
+            // Spec 19: batch runs prefix the stage label with the
+            // localized queue position.
+            let stage_text = stage_label_local(stage.as_ref(), s, rtl);
+            let label = if self.batch_total > 0 {
+                s.render(
+                    s.queue_progress,
+                    &[
+                        ("{current}", self.batch_current.to_string()),
+                        ("{total}", self.batch_total.to_string()),
+                        ("{label}", stage_text),
+                    ],
+                    rtl,
+                )
+            } else {
+                stage_text
+            };
             let elapsed = self.job_started.map(|t| t.elapsed()).unwrap_or_default();
             // Spec 11: the same expected-total model drives both the
             // bar and the remaining label, so they can never contradict.
@@ -1627,7 +1832,9 @@ impl TranscribeView {
                 )
                 .child(row);
         } else {
-            let can_start = !busy && self.ready_ok() && self.selected_media().is_some();
+            let can_start = !busy
+                && self.ready_ok()
+                && (!self.queue.is_empty() || self.selected_media().is_some());
             let mut button = button_div("transcribe", s.transcribe_button, can_start, true)
                 .w_full()
                 .h(px(44.));
@@ -2240,6 +2447,11 @@ impl Render for TranscribeView {
         let header = self.header_section(cx);
         let step1 = self.step1_section(cx);
         let options = self.options_section(cx);
+        let queue = if self.queue.is_empty() {
+            None
+        } else {
+            Some(self.queue_section(cx))
+        };
         let step2 = self.step2_section(cx);
         let result = if self.completed.is_some() {
             Some(self.result_section(cx))
@@ -2271,10 +2483,45 @@ impl Render for TranscribeView {
             .text_color(col(INK))
             // Drag-and-drop a media file anywhere onto the window.
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
-                if let Some(first) = paths.paths().first() {
-                    let text = first.to_string_lossy().into_owned();
-                    this.apply_path_text(text, cx);
+                // Spec 19: media drops enqueue (all of them); when
+                // nothing enqueued, the first path fills the field
+                // exactly as before.
+                let mut enqueued: Vec<std::path::PathBuf> = Vec::new();
+                for p in paths.paths() {
+                    let is_media = p
+                        .extension()
+                        .map(|e| {
+                            let ext = e.to_string_lossy().to_lowercase();
+                            MEDIA_EXTENSIONS.contains(&ext.as_str())
+                        })
+                        .unwrap_or(false);
+                    if is_media && queue_add(&mut this.queue, p.clone()) {
+                        enqueued.push(p.clone());
+                    }
                 }
+                if enqueued.is_empty() {
+                    if let Some(first) = paths.paths().first() {
+                        let text = first.to_string_lossy().into_owned();
+                        this.apply_path_text(text, cx);
+                    }
+                } else {
+                    let first_name = enqueued[0]
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| enqueued[0].display().to_string());
+                    let name = if enqueued.len() > 1 {
+                        format!("{first_name} +{}", enqueued.len() - 1)
+                    } else {
+                        first_name
+                    };
+                    this.notice = Some(this.s().render(
+                        this.s().queue_added,
+                        &[("{name}", name)],
+                        this.is_rtl(),
+                    ));
+                    this.error = None;
+                }
+                cx.notify();
             }))
             // Outside-click dismissal for the settings popover and
             // the overlay dropdowns (Spec 16): a press outside the
@@ -2348,6 +2595,7 @@ impl Render for TranscribeView {
                                     .child(header)
                                     .child(step1)
                                     .child(options)
+                                    .when_some(queue, |this, queue| this.child(queue))
                                     .child(step2)
                                     .when_some(result, |this, result| this.child(result))
                                     .child(details),
@@ -2366,6 +2614,17 @@ fn effective_source(path_text: &str) -> Option<PathBuf> {
         None
     } else {
         Some(PathBuf::from(text))
+    }
+}
+
+/// Add `path` to the batch queue (Spec 19); returns false when the
+/// exact path is already queued.
+fn queue_add(queue: &mut Vec<PathBuf>, path: PathBuf) -> bool {
+    if queue.contains(&path) {
+        false
+    } else {
+        queue.push(path);
+        true
     }
 }
 
@@ -2569,7 +2828,7 @@ fn option_row(
 /// enabled, and falls back to the plain disabled look when it is not
 /// (matching the egui button's enabled/disabled fills).
 fn button_div(
-    id: &'static str,
+    id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     enabled: bool,
     primary: bool,
@@ -2581,7 +2840,7 @@ fn button_div(
         (false, false) => (CARD, MUTED, BORDER, CARD),
     };
     let mut button = div()
-        .id(id)
+        .id(id.into())
         .flex()
         .flex_row()
         .items_center()
@@ -2629,6 +2888,23 @@ fn with_hint(element: Stateful<Div>, hint: &'static str) -> Stateful<Div> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_add_dedupes_and_preserves_order() {
+        // Spec 19: exact duplicates are ignored; FIFO order retained
+        // (the worker drains front-first via `queue.remove(0)`).
+        let mut q: Vec<PathBuf> = Vec::new();
+        assert!(queue_add(&mut q, PathBuf::from("/m/a.mp3")));
+        assert!(queue_add(&mut q, PathBuf::from("/m/b.mp3")));
+        assert!(!queue_add(&mut q, PathBuf::from("/m/a.mp3")));
+        assert_eq!(
+            q,
+            vec![PathBuf::from("/m/a.mp3"), PathBuf::from("/m/b.mp3")]
+        );
+        // Removal drops exactly the indexed item (queue row × button).
+        q.remove(0);
+        assert_eq!(q, vec![PathBuf::from("/m/b.mp3")]);
+    }
 
     #[test]
     fn typed_edit_after_browse_always_wins() {

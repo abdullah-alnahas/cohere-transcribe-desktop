@@ -1,10 +1,10 @@
-# Spec 14 — Packaging / Distribution (Linux, macOS, Windows)
+# Spec 15 — Packaging / Distribution (Linux, macOS, Windows)
 
 ## Goal
 "Making a way to install it on a Linux system, a Mac, and Windows" —
 i.e. **packaging**: produce installable artifacts per platform that a
 user can download, install, and launch from their desktop/menu/Dock,
-with the app icon (Spec 15) wired into every bundle.
+with the app icon (Spec 14) wired into every bundle.
 
 ## Decisions
 - **Linux (built + verified on this machine):**
@@ -19,11 +19,11 @@ with the app icon (Spec 15) wired into every bundle.
   `packaging/macos/build-app.sh` builds release binary and assembles
   `Cohere Transcribe.app` (Contents/MacOS binary, Info.plist with
   bundle id `dev.cohere.transcribe`, NSHighResolutionCapable, icon
-  `icon.icns` from Spec 15) + zips it. Bundle structure and plist are
+  `icon.icns` from Spec 14) + zips it. Bundle structure and plist are
   verified on Linux by parsing; the script itself runs on macOS.
 - **Windows (definitions committed; built on Windows):**
   NSIS installer script `packaging/windows/cohere-transcribe.nsi`
-  (per-user install, Start-Menu + desktop shortcuts with the Spec 15
+  (per-user install, Start-Menu + desktop shortcuts with the Spec 14
   `.ico`, uninstaller) + `build-windows.ps1` (cargo build --release →
   makensis). A plain zip layout is produced by the same script.
   Honest scope: installer compiles on Windows with NSIS installed;

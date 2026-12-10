@@ -1,7 +1,7 @@
-# Plan 14 — Packaging for Linux / macOS / Windows
+# Plan 15 — Packaging for Linux / macOS / Windows
 
 1. `packaging/cohere-transcribe-desktop.desktop` + Cargo.toml
-   `[package.metadata.deb]` (depends, assets incl. icons from Spec 15).
+   `[package.metadata.deb]` (depends, assets incl. icons from Spec 14).
 2. `cargo deb` → build .deb here; verify with dpkg-deb; install-test.
 3. Tarball script (`packaging/linux/build-tarball.sh`).
 4. AppImage: AppDir assembly script + appimagetool download/build here.

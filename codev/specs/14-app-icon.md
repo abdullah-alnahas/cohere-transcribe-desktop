@@ -1,4 +1,4 @@
-# Spec 15 — App Icon (Desktop, Dock, File Explorer)
+# Spec 14 — App Icon (Desktop, Dock, File Explorer)
 
 ## Goal
 Create an app icon so the program shows a proper icon in the file
@@ -13,12 +13,12 @@ taskbar/Start menu — currently the app has no icon anywhere.
   ImageMagick (librsvg delegate if present).
 - **Linux:** PNGs at hicolor sizes 16/32/48/64/128/256/512 →
   `assets/icon/hicolor/*/apps/cohere-transcribe-desktop.png`;
-  `.desktop` `Icon=cohere-transcribe-desktop` (Spec 14 ships them);
+  `.desktop` `Icon=cohere-transcribe-desktop` (Spec 15 ships them);
   AppImage uses `icon.png` at AppDir root (512).
 - **macOS:** `assets/icon/icon.icns` (standard iconset sizes
-  16..512@2x) referenced by Info.plist `CFBundleIconFile` (Spec 14).
+  16..512@2x) referenced by Info.plist `CFBundleIconFile` (Spec 15).
 - **Windows:** `assets/icon/icon.ico` (16/20/24/32/40/48/64/128/256)
-  used by the NSIS installer shortcuts (Spec 14) and embedded in the
+  used by the NSIS installer shortcuts (Spec 15) and embedded in the
   exe via the NSIS/windres step documented there.
 - **In-app window icon:** set the gpui window icon from the 512 PNG
   if the gpui 0.3 `WindowOptions.icon` API accepts it (verify in
@@ -35,6 +35,6 @@ taskbar/Start menu — currently the app has no icon anywhere.
   if available, else key check) and the icon appears in the
   Xvfb/openbox session menu or a file-manager listing screenshot
   where feasible.
-- [ ] AC5: Spec 14 artifacts reference these exact paths (deb
+- [ ] AC5: Spec 15 artifacts reference these exact paths (deb
   contents, .app bundle, NSIS script).
 - [ ] AC6: Review doc written.

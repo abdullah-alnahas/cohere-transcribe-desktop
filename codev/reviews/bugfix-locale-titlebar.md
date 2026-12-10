@@ -1,4 +1,4 @@
-# Review 18 — Locale coherence + titlebar/gear bugfix
+# Bugfix — Locale coherence + titlebar/gear bugfix
 
 User report: Arabic/Turkish coherence was off — «التفريغ النصي» badly
 placed in the progress line, parentheses around mixed Latin/Arabic

@@ -8,8 +8,9 @@ word-timestamps toggle. (Spec 13 explicitly deferred disk storage of
 the language choice: "storing the choice to disk is future work".)
 
 ## Decisions
-- **New lib module `src/settings.rs`** (pure, unit-tested without a
-  window): a `Settings` struct { `ui_lang: Option<UiLang>`, `model:
+- **New bin module `src/settings.rs`** (pure, unit-tested without a
+  window; lives with `i18n`/`app` in the binary crate because it
+  references `UiLang`): a `Settings` struct { `ui_lang: Option<UiLang>`, `model:
   Option<ModelSize>`, `lang_code: Option<String>`, `mode:
   Option<TranscriptMode>`, `word_timestamps: Option<bool>` } plus
   `load(path) -> Settings` and `save(path, &Settings)`. `None` means
@@ -40,17 +41,17 @@ the language choice: "storing the choice to disk is future work".)
   main.rs change is needed beyond nothing — verify by screenshot.
 
 ## Acceptance criteria
-- [ ] AC1: Changing UI language/model/ASR language/style/word
+- [x] AC1: Changing UI language/model/ASR language/style/word
   timestamps and relaunching restores all five choices.
-- [ ] AC2: `COHERE_TRANSCRIBE_UI_LANG` set at launch wins over the
+- [x] AC2: `COHERE_TRANSCRIBE_UI_LANG` set at launch wins over the
   persisted language for that launch; the persisted file is not
   rewritten by the mere env override (only by an explicit in-app
   selection).
-- [ ] AC3: Missing, empty, or malformed settings file (unknown keys,
+- [x] AC3: Missing, empty, or malformed settings file (unknown keys,
   bad values, garbage lines) => defaults, no error, no panic.
-- [ ] AC4: Read-only/unwritable settings path => app still runs;
+- [x] AC4: Read-only/unwritable settings path => app still runs;
   saves fail silently.
-- [ ] AC5: Unit tests cover round-trip, unknown-key tolerance,
+- [x] AC5: Unit tests cover round-trip, unknown-key tolerance,
   invalid-value tolerance, and path resolution (env override).
 
 ## Out of scope

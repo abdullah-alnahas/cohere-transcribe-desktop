@@ -8,6 +8,7 @@
 
 mod app;
 mod i18n;
+mod settings;
 mod text_input;
 
 use std::borrow::Cow;

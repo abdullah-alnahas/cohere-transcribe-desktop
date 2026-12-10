@@ -368,6 +368,25 @@ impl UiLang {
         }
     }
 
+    /// `Some(language)` iff `COHERE_TRANSCRIBE_UI_LANG` is set (with
+    /// `parse_lang` semantics for its value). Spec 18: lets startup
+    /// distinguish an explicit env override from "unset", so the env
+    /// wins over persisted settings only when actually present.
+    pub fn from_env_opt() -> Option<Self> {
+        std::env::var("COHERE_TRANSCRIBE_UI_LANG")
+            .ok()
+            .map(|value| parse_lang(&value))
+    }
+
+    /// Stable lowercase code (`en`/`ar`/`tr`) for persisted settings.
+    pub fn code(self) -> &'static str {
+        match self {
+            UiLang::En => "en",
+            UiLang::Ar => "ar",
+            UiLang::Tr => "tr",
+        }
+    }
+
     pub fn strings(&self) -> &'static Strings {
         match self {
             UiLang::En => &EN,

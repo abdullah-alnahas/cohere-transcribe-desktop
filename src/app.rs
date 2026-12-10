@@ -22,6 +22,7 @@ use gpui::{
     SharedString, Stateful, Subscription, Window,
 };
 
+use crate::settings::{settings_path, Settings};
 use cohere_transcribe_desktop::cli::CliTranscriber;
 use cohere_transcribe_desktop::domain::{
     CancelToken, Capabilities, JobId, Language, MediaPreparer, ModelSize, Stage, TranscribeError,
@@ -228,6 +229,8 @@ enum ScrollKind {
 
 pub struct TranscribeView {
     store: ModelStore,
+    /// Persisted-settings file (Spec 18), resolved once at startup.
+    settings_file: std::path::PathBuf,
     worker: WorkerHandle,
     worker_dead: bool,
     mock_mode: bool,
@@ -375,17 +378,30 @@ impl TranscribeView {
             async move {}
         });
 
+        // Persisted settings (Spec 18): env UI language (when set)
+        // wins over the file; everything else loads or defaults.
+        let settings_file = settings_path();
+        let persisted = Settings::load(&settings_file);
+        let lang_code = match &persisted.lang_code {
+            Some(code) if code == "auto" || Language::SUPPORTED.contains(&code.as_str()) => {
+                code.clone()
+            }
+            _ => "auto".to_string(),
+        };
         let mut view = Self {
             store,
+            settings_file,
             worker,
             worker_dead: false,
             mock_mode,
             path_text: String::new(),
-            model: ModelSize::default(),
-            lang_code: "auto".to_string(),
-            ui_lang: UiLang::from_env(),
-            mode: TranscriptMode::default(),
-            word_timestamps: false,
+            model: persisted.model.unwrap_or_default(),
+            lang_code,
+            ui_lang: UiLang::from_env_opt()
+                .or(persisted.ui_lang)
+                .unwrap_or(UiLang::En),
+            mode: persisted.mode.unwrap_or_default(),
+            word_timestamps: persisted.word_timestamps.unwrap_or(false),
             capabilities: Capabilities::default(),
             state: RunState::Idle,
             next_job_id: 0,
@@ -458,6 +474,19 @@ impl TranscribeView {
 
     fn is_rtl(&self) -> bool {
         self.ui_lang.is_rtl()
+    }
+
+    /// Write the current choices to the settings file (Spec 18).
+    /// Failures are silent by design (see `Settings::save`).
+    fn persist_settings(&self) {
+        let settings = Settings {
+            ui_lang: Some(self.ui_lang),
+            model: Some(self.model),
+            lang_code: Some(self.lang_code.clone()),
+            mode: Some(self.mode),
+            word_timestamps: Some(self.word_timestamps),
+        };
+        settings.save(&self.settings_file);
     }
 
     /// Collapsed-accordion chevron, mirrored in RTL (▸ points the
@@ -1186,6 +1215,7 @@ impl TranscribeView {
                 MouseButton::Left,
                 cx.listener(|this, _ev, _window, cx| {
                     this.word_timestamps = !this.word_timestamps;
+                    this.persist_settings();
                     cx.notify();
                 }),
             );
@@ -1295,6 +1325,7 @@ impl TranscribeView {
                             MouseButton::Left,
                             cx.listener(move |this, _ev, _window, cx| {
                                 this.lang_code = row_value.clone();
+                                this.persist_settings();
                                 this.open_dropdown = None;
                                 cx.notify();
                             }),
@@ -1329,6 +1360,7 @@ impl TranscribeView {
                         MouseButton::Left,
                         cx.listener(|this, _ev, _window, cx| {
                             this.mode = TranscriptMode::Verbatim;
+                            this.persist_settings();
                             this.open_dropdown = None;
                             cx.notify();
                         }),
@@ -1343,6 +1375,7 @@ impl TranscribeView {
                         MouseButton::Left,
                         cx.listener(|this, _ev, _window, cx| {
                             this.mode = TranscriptMode::Clean;
+                            this.persist_settings();
                             this.open_dropdown = None;
                             cx.notify();
                         }),
@@ -1738,6 +1771,7 @@ impl TranscribeView {
                         });
                         window.set_window_title(this.s().app_title);
                         this.last_window_title = this.s().app_title;
+                        this.persist_settings();
                         this.settings_open = false;
                         cx.notify();
                     }),
@@ -1759,6 +1793,7 @@ impl TranscribeView {
                     if this.model != ModelSize::Nano {
                         this.model = ModelSize::Nano;
                         this.refresh_ready();
+                        this.persist_settings();
                     }
                     this.settings_open = false;
                     cx.notify();
@@ -1778,6 +1813,7 @@ impl TranscribeView {
                     if this.model != ModelSize::Full {
                         this.model = ModelSize::Full;
                         this.refresh_ready();
+                        this.persist_settings();
                     }
                     this.settings_open = false;
                     cx.notify();

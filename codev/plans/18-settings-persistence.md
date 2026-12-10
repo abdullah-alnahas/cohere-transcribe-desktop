@@ -1,7 +1,7 @@
 # Plan 18
 
 1. Specs 18 committed (this plan + spec).
-2. `src/settings.rs` (+ `pub mod settings;` in lib.rs): `Settings`
+2. `src/settings.rs` (+ `mod settings;` in main.rs, beside `i18n`): `Settings`
    struct, `settings_path()` (env → XDG_CONFIG_HOME → ~/.config),
    `load`/`save` key=value with temp+rename, tolerant parsing.
    Unit tests (round-trip in tempdir, garbage tolerance, unknown keys).

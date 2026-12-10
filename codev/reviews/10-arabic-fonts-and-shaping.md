@@ -37,3 +37,15 @@ even with glyphs Arabic would render disconnected and left-to-right.
   `codev/resources/gui-clickthrough.md`); this is recorded honestly in
   Spec 10 AC3 rather than claimed.
 - Full gate green; release binary rebuilt.
+
+## Addendum (2026-12-10, Spec 12+ click-through)
+
+The "in-app screenshot blocked" note above is superseded twice over:
+(1) the egui app was click-through-verified in-app with joined Arabic
+once the Xvfb recipe was fixed (see `codev/resources/gui-clickthrough.md`);
+(2) after the gpui migration (Spec 12) Arabic renders natively via
+cosmic-text from logical-order text — verified in-app screenshots
+`codev/resources/clickthrough-result-arabic.png` and
+`codev/resources/i18n-ar-result.png`. The `textshape` library and its
+tests remain for the headless/lib path; saved output files are
+logical-order in both UIs.

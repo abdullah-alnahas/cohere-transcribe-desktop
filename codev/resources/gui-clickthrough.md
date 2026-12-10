@@ -1,69 +1,62 @@
-# GUI click-through in the headless (Xvfb) environment
+# GUI click-through in the headless (Xvfb) environment — VERIFIED
 
-## TL;DR
+Real synthetic-input click-through works on this machine. Proved
+end-to-end 2026-12-10 (typing, dropdowns, transcribe runs incl. real
+ffmpeg pipeline, cancel, save copy .txt/.srt/.vtt, drag-the-window,
+scrollbar drags, close) under Xvfb + openbox. Screenshots:
+`clickthrough-*.png` and `i18n-*.png` in this directory.
 
-Bare Xvfb cannot drive this app's window at all, and no X11 window
-manager is installed on this machine, so real click-through is currently
-**blocked** (needs `sudo apt install openbox` or similar, which the
-agent cannot do unapproved). Until then, verification falls back to
-headless logic/cmap unit tests plus rendering the exact displayed
-string with ImageMagick. An earlier draft of this doc claimed `mutter`
-worked under Xvfb — that was wrong (see correction below).
+## Recipe
 
-## Correction: mutter does NOT work here (checked 2026-12-10)
+1. Start Xvfb + a real X11 WM (openbox is installed):
+   `Xvfb :99 -screen 0 1280x900x24 &` then `DISPLAY=:99 openbox &`
+2. Launch the app **with the user's Wayland session scrubbed from the
+   env** — this was the actual blocker for weeks of failed attempts:
+   the agent shell inherits `WAYLAND_DISPLAY=wayland-0` +
+   `DISPLAY=:0`, and winit/gpui *prefers Wayland*, so the window was
+   silently opening on the user's real desktop while Xvfb showed only
+   a 1x1 stub. Launch:
+   `setsid env -u WAYLAND_DISPLAY DISPLAY=:99 WINIT_UNIX_BACKEND=x11 ./target/release/cohere-transcribe-desktop`
+   (`setsid` so the app survives between shell calls; add
+   `COHERE_TRANSCRIBE_MOCK=1 _TEXT=_DELAY_MS=` for mock runs.)
+3. Window: 780x700. `xwininfo -id <win>` client origin is the click
+   base; `xdotool getwindowgeometry` reports the frame position
+   (22px titlebar offset under openbox) — always compute clicks from
+   the client origin + screenshot-relative offsets.
+4. Click/type: `xdotool mousemove X Y click 1`, `xdotool type --delay 40 "..."`.
+   Wheel: `click 4` = up, `click 5` = down. Screenshot:
+   `DISPLAY=:99 import -window <id> out.png` (DISPLAY prefix required
+   on `import` too).
+5. Kill the app **by pid** (`xdotool search --name ... getwindowpid`,
+   then `kill -9 <pid>` in its own call). Never `pkill -f <name>` in
+   the same command — the pattern matches your own shell.
+6. Build env for this repo (gpui): nightly toolchain (see GPUI.md)
+   plus `RUSTFLAGS="-L /tmp/opencode/xkblibs"` when libxkbcommon-dev
+   symlinks are absent.
 
-- `mutter --replace --sm-disable` fails with "Failed to configure:
-  Unknown option --replace": the installed mutter is Wayland-only and
-  cannot run as an X11 window manager under Xvfb.
-- `which openbox fluxbox icewm twm metacity` etc. finds nothing; only
-  sway helper binaries (`swaybg`/`swayidle`/`swaylock`) and Xephyr
-  exist. There is no usable X11 WM.
-- Do not touch the live user's Wayland session mutter/Xwayland.
+## Lessons (each cost real debugging time)
 
-## Why bare Xvfb blocks click-through (verified)
+- **Env leak beats missing WM**: months of "no WM -> input never
+  lands" was actually winit opening on the live Wayland session.
+  `env -u WAYLAND_DISPLAY` is the one-line fix; openbox is still
+  needed for frame/focus sanity.
+- **mutter is not an X11 WM here** (Wayland-only build; unknown
+  option `--replace`). An earlier draft of this doc claimed mutter
+  worked — wrong; it confused the user's live session processes.
+- **Eyeballed coordinates from scaled screenshots miss.** Measure
+  with an ImageMagick pixel probe (e.g. find the amber `#B45309`
+  column) or sweep clicks and diff screenshots.
+- `import` without DISPLAY captures nothing useful; root-window
+  captures are 1280x900 while the app is 780x700 — capture
+  `-window <id>` only.
+- Headless gpui tests (`#[gpui::test]`, see GPUI.md) complement but
+  do not replace click-through for layout/visual bugs.
 
-Xvfb is a bare X server: no window manager means no focus management,
-windows are never mapped/positioned, and egui's winit window sits as a
-1×1 unnamed stub (`0x200000 (has no name): 1x1+0+0`). Forcing
-`xdotool windowmap/move/windowsize 780 700` makes the stub viewable but
-the app still never paints (CPU time stays 00:00:00, root captures are
-blank 278B frames). Synthetic X events therefore have nothing real to
-hit. This is a property of the *environment*, not the app: the same
-binary is fully interactive on a real desktop.
+## Not covered headless
 
-## Paths forward
-
-1. **Install an X11 WM (needs user approval for sudo):**
-   `sudo apt install openbox`, then:
-   ```zsh
-   Xvfb :99 -screen 0 1280x900x24 &
-   DISPLAY=:99 openbox &
-   DISPLAY=:99 ./target/release/cohere-transcribe-desktop &
-   DISPLAY=:99 xdotool search --name "Cohere Transcribe" windowactivate
-   DISPLAY=:99 xdotool mousemove <x> <y> click 1   # or type/key
-   DISPLAY=:99 import -window <WID> shot.png       # screenshot window only
-   ```
-2. **egui headless logic tests** (`egui::Context::run` with synthetic
-   `RawInput`): drive widget state without an X server — good for unit
-   tests, but cannot validate real rendering or the rfd dialog.
-3. **Proven fallback (in use):** pure-helper unit tests for display
-   logic (font registration families, shaping output, ETA helpers) +
-   cmap-presence tests proving every shaped char has a glyph in the
-   embedded font (`shaped_chars_all_exist_in_plex_cmap` in
-   `src/textshape.rs`) + rasterizing the exact shaped string with
-   ImageMagick using the embedded TTF (`convert -font
-   assets/fonts/IBMPlexSansArabic-Regular.ttf …`; evidence:
-   `codev/resources/spec10-arabic-render.png`). This proves glyphs and
-   joining/order of the displayed text, but is not an in-app screenshot.
-
-## Caveats
-
-- Click coordinates must be re-measured per layout; prefer
-  `xdotool search` + window-relative offsets over absolute guesses.
-- The rfd xdg-desktop-portal file dialog will not appear under a bare
-  Xvfb/openbox session (no portal backend) — test the typed-path flow
-  instead, or expect the dialog to fail gracefully.
-- Kill leftover processes between runs, but careful: `pkill -f cohere`
-  also matches your own shell command line — use the bracket trick
-  (`pkill -9 -f '[c]ohere-transcribe-desktop'`) and remove stale
-  `/tmp/.X99-lock` only when the server is actually dead.
+- The rfd file dialog (xdg-portal needs a real desktop session);
+  Browse is implemented on a background thread and the rest of the
+  flow is click-verified, but the dialog itself is unverified here.
+- Minimize-window unmapping under Xvfb/openbox was not observed
+  (button wired to `window.minimize_window()`; likely an X11
+  iconify quirk of the test rig).

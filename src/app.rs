@@ -22,6 +22,7 @@ use cohere_transcribe_desktop::mock::{FakeMediaPreparer, MockTranscriber};
 use cohere_transcribe_desktop::render::{render_srt, render_txt, render_vtt};
 use cohere_transcribe_desktop::runner::{JobSpec, WorkerDrain, WorkerEvent, WorkerHandle};
 use cohere_transcribe_desktop::store::{model_spec, ModelStore};
+use cohere_transcribe_desktop::textshape::shape_for_display;
 
 const MEDIA_EXTENSIONS: [&str; 13] = [
     "mp4", "mkv", "webm", "mov", "avi", "m4v", "mp3", "wav", "flac", "ogg", "m4a", "aac", "opus",
@@ -51,6 +52,70 @@ pub const OK_TEXT: egui::Color32 = egui::Color32::from_rgb(0x27, 0x63, 0x2A);
 
 fn round(r: f32) -> egui::Rounding {
     egui::Rounding::same(r)
+}
+
+/// Font definitions for the whole UI (Spec 10): Readex Pro for Latin,
+/// IBM Plex Sans Arabic for Arabic glyphs and presentation forms.
+/// Starts from egui's defaults so the bundled fonts stay as a last-resort
+/// fallback. Pure/testable — `apply_theme` installs the result.
+pub fn build_font_definitions() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "readex".to_owned(),
+        egui::FontData::from_static(include_bytes!("../assets/fonts/ReadexPro-Regular.ttf")),
+    );
+    fonts.font_data.insert(
+        "readex-medium".to_owned(),
+        egui::FontData::from_static(include_bytes!("../assets/fonts/ReadexPro-Medium.ttf")),
+    );
+    fonts.font_data.insert(
+        "readex-bold".to_owned(),
+        egui::FontData::from_static(include_bytes!("../assets/fonts/ReadexPro-Bold.ttf")),
+    );
+    fonts.font_data.insert(
+        "plex-arabic".to_owned(),
+        egui::FontData::from_static(include_bytes!(
+            "../assets/fonts/IBMPlexSansArabic-Regular.ttf"
+        )),
+    );
+
+    // Capture egui's default fallback lists before replacing them.
+    let proportional_defaults = fonts
+        .families
+        .get(&egui::FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let monospace_defaults = fonts
+        .families
+        .get(&egui::FontFamily::Monospace)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut proportional = vec!["readex".to_owned(), "plex-arabic".to_owned()];
+    proportional.extend(proportional_defaults.iter().cloned());
+    fonts
+        .families
+        .insert(egui::FontFamily::Proportional, proportional);
+
+    let mut monospace = vec!["plex-arabic".to_owned()];
+    monospace.extend(monospace_defaults);
+    fonts
+        .families
+        .insert(egui::FontFamily::Monospace, monospace);
+
+    let mut bold = vec!["readex-bold".to_owned(), "plex-arabic".to_owned()];
+    bold.extend(proportional_defaults.iter().cloned());
+    fonts
+        .families
+        .insert(egui::FontFamily::Name("readex-bold".into()), bold);
+
+    let mut medium = vec!["readex-medium".to_owned(), "plex-arabic".to_owned()];
+    medium.extend(proportional_defaults.iter().cloned());
+    fonts
+        .families
+        .insert(egui::FontFamily::Name("readex-medium".into()), medium);
+
+    fonts
 }
 
 /// Apply the Spec 3 warm-light theme. Called once from `main` with the
@@ -114,17 +179,25 @@ pub fn apply_theme(ctx: &egui::Context) {
     style.spacing.interact_size.y = 30.0;
     style.spacing.combo_width = 180.0;
 
-    // Type scale on egui's bundled proportional font (no new font files):
-    // a calm 15px body, a clear 22px heading, small print kept readable.
-    let sans = |size: f32| egui::FontId::new(size, egui::FontFamily::Proportional);
-    style
-        .text_styles
-        .insert(egui::TextStyle::Heading, sans(22.0));
-    style.text_styles.insert(egui::TextStyle::Body, sans(15.0));
-    style
-        .text_styles
-        .insert(egui::TextStyle::Button, sans(15.0));
-    style.text_styles.insert(egui::TextStyle::Small, sans(12.5));
+    // Type scale (Spec 10): Readex Pro faces embedded under assets/fonts/,
+    // IBM Plex Sans Arabic as fallback for Arabic glyphs/presentation forms.
+    // A calm 15px body, a clear 22px heading, small print kept readable.
+    style.text_styles.insert(
+        egui::TextStyle::Heading,
+        egui::FontId::new(22.0, egui::FontFamily::Name("readex-bold".into())),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Body,
+        egui::FontId::new(15.0, egui::FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Button,
+        egui::FontId::new(15.0, egui::FontFamily::Name("readex-medium".into())),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Small,
+        egui::FontId::new(12.5, egui::FontFamily::Proportional),
+    );
 
     // The AC1 contrast gate also guards at runtime (debug builds): if a
     // future palette tweak breaks AA, it fails loudly here, not silently.
@@ -132,6 +205,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     debug_assert!(contrast_ratio(MUTED, CREAM) >= 4.5);
     debug_assert!(contrast_ratio(egui::Color32::WHITE, AMBER) >= 4.5);
 
+    ctx.set_fonts(build_font_definitions());
     ctx.set_style(style);
 }
 
@@ -212,19 +286,39 @@ pub struct App {
     live_transcript: String,
     /// When the running job started (elapsed shown by the progress bar).
     job_started: Option<Instant>,
+    /// Media duration in seconds, parsed from ffmpeg's `Duration:` log
+    /// line during extraction (Spec 11); drives the remaining-time
+    /// estimate. Cleared when a job starts/ends.
+    current_duration: Option<f64>,
+    /// Model the running job was started with, for the estimate rate.
+    job_model: Option<ModelSize>,
 }
 
 impl App {
     pub fn new() -> Self {
         let store = ModelStore::new();
         let mock_mode = std::env::var("COHERE_TRANSCRIBE_MOCK").is_ok_and(|v| v == "1");
+        // Screenshot/demo aid (Spec 10 AC3): override the mock transcript
+        // and its pacing via env, so Arabic can be eyeballed in the GUI
+        // without a model. Unset = canned text, 30ms.
+        let mock_text = std::env::var("COHERE_TRANSCRIBE_MOCK_TEXT").ok();
+        let mock_delay_ms: Option<u64> = std::env::var("COHERE_TRANSCRIBE_MOCK_DELAY_MS")
+            .ok()
+            .and_then(|v| v.parse().ok());
         // The factory runs inside the worker thread (Spec 2 AC7): the
         // GUI never owns a backend instance.
         let factory_store = store.clone();
         let worker = WorkerHandle::spawn(move || {
             if mock_mode {
                 let preparer: Arc<dyn MediaPreparer> = Arc::new(FakeMediaPreparer);
-                let transcriber: Arc<dyn Transcriber> = Arc::new(MockTranscriber::default());
+                let mut mock = MockTranscriber::default();
+                if let Some(text) = mock_text {
+                    mock.text = text;
+                }
+                if let Some(ms) = mock_delay_ms {
+                    mock.delay = std::time::Duration::from_millis(ms);
+                }
+                let transcriber: Arc<dyn Transcriber> = Arc::new(mock);
                 (preparer, transcriber)
             } else {
                 let preparer: Arc<dyn MediaPreparer> =
@@ -260,6 +354,8 @@ impl App {
             error: None,
             live_transcript: String::new(),
             job_started: None,
+            current_duration: None,
+            job_model: None,
         };
         app.refresh_ready();
         app.worker.capabilities();
@@ -333,6 +429,8 @@ impl App {
         };
         self.live_transcript.clear();
         self.job_started = Some(Instant::now());
+        self.job_model = Some(self.model);
+        self.current_duration = None;
         self.logs.clear();
         self.completed = None;
         self.confirm_target = None;
@@ -415,6 +513,8 @@ impl App {
                     self.pending_source = None;
                     self.live_transcript.clear();
                     self.job_started = None;
+                    self.current_duration = None;
+                    self.job_model = None;
                     self.error = Some(
                         "The transcription worker exited unexpectedly. Restart the app."
                             .to_string(),
@@ -443,6 +543,11 @@ impl App {
                 }
                 WorkerEvent::Log { job_id, line } => {
                     if Some(job_id) == self.current_job {
+                        // First Duration: line wins (Spec 11): it feeds
+                        // the remaining-time estimate for this job.
+                        if self.current_duration.is_none() {
+                            self.current_duration = parse_ffmpeg_duration(&line);
+                        }
                         self.logs.push(line);
                         if self.logs.len() > 500 {
                             let overflow = self.logs.len() - 500;
@@ -494,6 +599,8 @@ impl App {
                     // is stale, so drop it too.
                     self.live_transcript.clear();
                     self.job_started = None;
+                    self.current_duration = None;
+                    self.job_model = None;
                 }
                 WorkerEvent::Ready { model, result } => {
                     if model == self.model {
@@ -706,11 +813,11 @@ impl eframe::App for App {
                      no real transcription happens.",
                             );
                         }
-                        ui.add_space(8.0);
+                        ui.add_space(16.0);
 
                         // --- Step 1: choose the file (hero) ---
                         ui.label(step_title("1 · Choose a file"));
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
                         card_frame().show(ui, |ui| {
                             ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
                             match self.selected_media() {
@@ -772,7 +879,7 @@ impl eframe::App for App {
                                     .hint_text("e.g. /path/to/recording.mp4"),
                             );
                         });
-                        ui.add_space(10.0);
+                        ui.add_space(16.0);
 
                         // --- Options: progressive disclosure; defaults fit most ---
                         egui::CollapsingHeader::new(step_title("Options"))
@@ -891,11 +998,11 @@ impl eframe::App for App {
                                     });
                                 });
                             });
-                        ui.add_space(10.0);
+                        ui.add_space(16.0);
 
                         // --- Step 2: transcribe ---
                         ui.label(step_title("2 · Transcribe to text"));
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
                         card_frame().show(ui, |ui| {
                             ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
                             if self.ready_pending() {
@@ -966,20 +1073,42 @@ impl eframe::App for App {
                                     .job_started
                                     .map(|t| t.elapsed())
                                     .unwrap_or_default();
+                                // Spec 11: the same expected-total model
+                                // drives both the bar and the remaining
+                                // label, so they can never contradict.
+                                let expected = match (self.current_duration, self.job_model) {
+                                    (Some(d), Some(m)) => Some(expected_total_seconds(d, m)),
+                                    _ => None,
+                                };
                                 // Stage-mapped progress (Spec 9): moves
                                 // honestly, never fakes a precise percent.
                                 ui.add(
-                                    egui::ProgressBar::new(progress_fraction(stage.as_ref(), elapsed))
-                                        .animate(true)
-                                        .desired_width(ui.available_width()),
+                                    egui::ProgressBar::new(progress_fraction(
+                                        stage.as_ref(),
+                                        elapsed,
+                                        expected,
+                                    ))
+                                    .animate(true)
+                                    .desired_height(12.0)
+                                    .desired_width(ui.available_width()),
                                 );
-                                ui.add_space(4.0);
+                                ui.add_space(6.0);
                                 ui.horizontal(|ui| {
                                     ui.spinner();
                                     ui.label(format!("{label} ({})", format_elapsed(elapsed)));
-                                    if ui.button("Cancel").clicked() {
-                                        self.cancel_job();
+                                    if let Some(remaining) =
+                                        format_remaining(elapsed, expected)
+                                    {
+                                        ui.colored_label(MUTED, remaining);
                                     }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.button("Cancel").clicked() {
+                                                self.cancel_job();
+                                            }
+                                        },
+                                    );
                                 });
                             } else {
                                 let can_start =
@@ -1007,10 +1136,10 @@ impl eframe::App for App {
 
                         // --- Live transcript (Spec 9: while running only) ---
                         if self.is_running() {
-                            ui.add_space(10.0);
+                            ui.add_space(16.0);
                             ui.label(step_title("Live transcript"));
-                            ui.add_space(4.0);
-                            card_frame().show(ui, |ui| {
+                            ui.add_space(6.0);
+                            live_card_frame().show(ui, |ui| {
                                 ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
                                 egui::ScrollArea::vertical()
                                     .id_salt("live_transcript")
@@ -1024,9 +1153,13 @@ impl eframe::App for App {
                                                  (the model may only hand over the text at the end)",
                                             );
                                         } else {
+                                            // Display-only shaping (Spec 10):
+                                            // Arabic joined + visual order.
                                             ui.add(
-                                                egui::Label::new(&self.live_transcript)
-                                                    .selectable(true),
+                                                egui::Label::new(shape_for_display(
+                                                    &self.live_transcript,
+                                                ))
+                                                .selectable(true),
                                             );
                                         }
                                     });
@@ -1035,10 +1168,10 @@ impl eframe::App for App {
 
                         // --- Result card (only once there is something to show) ---
                         if self.completed.is_some() {
-                            ui.add_space(10.0);
+                            ui.add_space(16.0);
                             ui.label(step_title("Your transcript is ready"));
-                            ui.add_space(4.0);
-                            let result_resp = card_frame().show(ui, |ui| {
+                            ui.add_space(6.0);
+                            let result_resp = result_card_frame().show(ui, |ui| {
                                 if let Some(done) = &self.completed {
                                     ui.colored_label(
                                         MUTED,
@@ -1051,14 +1184,18 @@ impl eframe::App for App {
                                     .show(ui, |ui| {
                                         if let Some(done) = &self.completed {
                                             // Honestly read-only: selectable text, no fake editor.
+                                            // Shaping is display-only; the saved
+                                            // transcript stays in logical order.
                                             ui.add(
-                                                egui::Label::new(&done.transcript.text)
-                                                    .selectable(true),
+                                                egui::Label::new(shape_for_display(
+                                                    &done.transcript.text,
+                                                ))
+                                                .selectable(true),
                                             );
                                         }
                                     });
-                                ui.add_space(8.0);
-                                ui.horizontal(|ui| {
+                                ui.add_space(10.0);
+                                ui.horizontal_wrapped(|ui| {
                                     if ui.button("Copy text").clicked() {
                                         let text = self
                                             .completed
@@ -1092,7 +1229,7 @@ impl eframe::App for App {
                         }
 
                         // --- Details: the activity log, tucked away by default ---
-                        ui.add_space(10.0);
+                        ui.add_space(16.0);
                         egui::CollapsingHeader::new("Details and activity log")
                             .default_open(false)
                             .show(ui, |ui| {
@@ -1116,13 +1253,30 @@ impl eframe::App for App {
 }
 
 /// A white card with a soft sand border — the building block for the
-/// three guided steps and the result area (Spec 3).
+/// three guided steps and the result area (Spec 3/11).
 fn card_frame() -> egui::Frame {
+    tinted_card_frame(CARD, BORDER, 1.0)
+}
+
+/// Card with an explicit fill/stroke, so the live and result panels can
+/// be told apart from the plain step cards at a glance (Spec 11):
+/// live streams on a warm tint, a finished result gets an amber edge.
+fn tinted_card_frame(fill: egui::Color32, stroke: egui::Color32, stroke_width: f32) -> egui::Frame {
     egui::Frame::group(&egui::Style::default())
-        .fill(CARD)
-        .stroke(egui::Stroke::new(1.0_f32, BORDER))
+        .fill(fill)
+        .stroke(egui::Stroke::new(stroke_width, stroke))
         .rounding(egui::Rounding::same(12.0))
-        .inner_margin(egui::Margin::same(10.0))
+        .inner_margin(egui::Margin::same(14.0))
+}
+
+/// In-progress live transcript: warm hover tint + amber border.
+fn live_card_frame() -> egui::Frame {
+    tinted_card_frame(CARD_HOVER, AMBER, 1.0)
+}
+
+/// Finished result: white card, stronger amber border = "done".
+fn result_card_frame() -> egui::Frame {
+    tinted_card_frame(CARD, AMBER, 1.5)
 }
 
 /// A step heading ("Step 1 · …") in the body ink.
@@ -1139,20 +1293,73 @@ fn stage_label(stage: &Stage) -> String {
     }
 }
 
-/// Honest, coarse progress fraction (Spec 9): no backend here reports a
-/// truthful percent, so the bar is stage-mapped and creeps asymptotically
-/// inside the Transcribing band — it moves, but never claims 100% before
-/// the job actually completes. Monotonic within a run, always in (0, 1).
-fn progress_fraction(stage: Option<&Stage>, elapsed: Duration) -> f32 {
+/// Parse ffmpeg's `Duration: HH:MM:SS.cc` log line into seconds
+/// (Spec 11). Returns `None` for unrelated lines and `Duration: N/A`.
+fn parse_ffmpeg_duration(line: &str) -> Option<f64> {
+    let rest = line.split("Duration: ").nth(1)?;
+    let token = rest.split(|c: char| c == ',' || c.is_whitespace()).next()?;
+    let mut parts = token.splitn(3, ':');
+    let hours: f64 = parts.next()?.parse().ok()?;
+    let minutes: f64 = parts.next()?.parse().ok()?;
+    let seconds: f64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(hours >= 0.0 && minutes >= 0.0 && seconds >= 0.0) {
+        return None;
+    }
+    Some(hours * 3600.0 + minutes * 60.0 + seconds)
+}
+
+/// Expected total wall-clock seconds for a job (Spec 11): a fixed 2s
+/// overhead plus duration at a conservative throughput rate per model.
+fn expected_total_seconds(duration_secs: f64, model: ModelSize) -> f64 {
+    let rate = match model {
+        ModelSize::Nano => 15.0,
+        ModelSize::Full => 4.0,
+    };
+    2.0 + duration_secs / rate
+}
+
+/// Honest, coarse progress fraction (Spec 9/11): no backend here reports
+/// a truthful percent, so the bar is stage-mapped and creeps inside the
+/// Transcribing band — it moves, but never claims 100% before the job
+/// actually completes. With a known expected total it advances linearly
+/// with elapsed/expected toward (never past) 0.90; without one it keeps
+/// the Spec 9 time asymptote. Monotonic within a run, always in (0, 1)
+/// except Done at 1.0.
+fn progress_fraction(stage: Option<&Stage>, elapsed: Duration, expected: Option<f64>) -> f32 {
     let t = elapsed.as_secs_f32();
     match stage {
         None => 0.05,
         Some(Stage::ExtractingAudio) => 0.10,
         Some(Stage::LoadingModel(_)) => 0.25,
-        // 0.45 at t=0, ~0.68 at 2 min, ~0.83 at 10 min, never reaching 0.90.
-        Some(Stage::Transcribing) => 0.45 + 0.45 * (t / (t + 120.0)),
+        Some(Stage::Transcribing) => match expected {
+            // Known duration: 0.45 at t=0, 0.675 at t=e/2, 0.90 at t>=e.
+            Some(e) if e > 0.0 => {
+                let ratio = (f64::from(t) / e).clamp(0.0, 1.0) as f32;
+                0.45 + 0.45 * ratio
+            }
+            // Unknown duration: 0.45 at t=0, ~0.68 at 2 min, ~0.83 at
+            // 10 min, never reaching 0.90.
+            _ => 0.45 + 0.45 * (t / (t + 120.0)),
+        },
         Some(Stage::Done) => 1.0,
     }
+}
+
+/// Estimated remaining time for the progress row (Spec 11). `None`
+/// when no estimate is available; "Finishing…" once elapsed passes the
+/// estimate; otherwise "~m:ss left (estimate)".
+fn format_remaining(elapsed: Duration, expected: Option<f64>) -> Option<String> {
+    let expected = expected?;
+    let elapsed_secs = elapsed.as_secs_f64();
+    if elapsed_secs >= expected {
+        return Some("Finishing…".to_string());
+    }
+    let remaining_secs = (expected - elapsed_secs).ceil() as u64;
+    Some(format!(
+        "~{}:{:02} left (estimate)",
+        remaining_secs / 60,
+        remaining_secs % 60
+    ))
 }
 
 /// `"0:12"` / `"12s"` style elapsed label for the progress row.
@@ -1353,12 +1560,16 @@ mod tests {
     fn progress_fraction_is_monotonic_and_honest() {
         // Spec 9: no fake 100% before completion; stages advance in order;
         // the Transcribing band creeps but stays below 0.90.
-        let extract = progress_fraction(Some(&Stage::ExtractingAudio), Duration::ZERO);
-        let load = progress_fraction(Some(&Stage::LoadingModel(ModelSize::Nano)), Duration::ZERO);
-        let transcribe_early = progress_fraction(Some(&Stage::Transcribing), Duration::ZERO);
+        let extract = progress_fraction(Some(&Stage::ExtractingAudio), Duration::ZERO, None);
+        let load = progress_fraction(
+            Some(&Stage::LoadingModel(ModelSize::Nano)),
+            Duration::ZERO,
+            None,
+        );
+        let transcribe_early = progress_fraction(Some(&Stage::Transcribing), Duration::ZERO, None);
         let transcribe_late =
-            progress_fraction(Some(&Stage::Transcribing), Duration::from_secs(600));
-        let done = progress_fraction(Some(&Stage::Done), Duration::ZERO);
+            progress_fraction(Some(&Stage::Transcribing), Duration::from_secs(600), None);
+        let done = progress_fraction(Some(&Stage::Done), Duration::ZERO, None);
         assert!(extract < load && load < transcribe_early, "stage order");
         assert!(transcribe_early < transcribe_late, "creeps over time");
         assert!(
@@ -1368,6 +1579,128 @@ mod tests {
         assert_eq!(done, 1.0);
         for f in [extract, load, transcribe_early, transcribe_late] {
             assert!(f > 0.0 && f < 1.0, "in (0,1): {f}");
+        }
+    }
+
+    #[test]
+    fn parse_ffmpeg_duration_handles_real_and_unrelated_lines() {
+        // Spec 11 AC2: real ffmpeg header line, bare line, non-duration
+        // lines, and the N/A placeholder.
+        let with_prefix =
+            parse_ffmpeg_duration("  Duration: 01:23:45.67, start: 0.000000").unwrap();
+        assert!((with_prefix - 5025.67).abs() < 0.001, "{with_prefix}");
+        assert_eq!(parse_ffmpeg_duration("Duration: 00:00:07.50"), Some(7.5));
+        assert_eq!(parse_ffmpeg_duration("Stream #0:0: Audio: aac"), None);
+        assert_eq!(parse_ffmpeg_duration("Duration: N/A"), None);
+        assert_eq!(parse_ffmpeg_duration(""), None);
+        assert_eq!(parse_ffmpeg_duration("Duration: abc"), None);
+    }
+
+    #[test]
+    fn expected_total_seconds_uses_model_rates() {
+        // 2s overhead + duration/rate (Nano 15x, Full 4x, Spec 11).
+        assert!((expected_total_seconds(150.0, ModelSize::Nano) - 12.0).abs() < 0.001);
+        assert!((expected_total_seconds(8.0, ModelSize::Full) - 4.0).abs() < 0.001);
+        assert!((expected_total_seconds(0.0, ModelSize::Nano) - 2.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn known_duration_progress_beats_unknown_and_caps_at_ninety() {
+        // Spec 11 AC2: with a known expected total the bar tracks
+        // elapsed/expected; it is ahead of the unknown-duration creep
+        // at the same elapsed time and never exceeds the 0.90 cap
+        // before Done (1.0 is reserved for completion).
+        let expected = 100.0;
+        let half = Duration::from_secs_f64(expected / 2.0);
+        let known = progress_fraction(Some(&Stage::Transcribing), half, Some(expected));
+        assert!((f64::from(known) - 0.675).abs() < 0.001, "{known}");
+        let unknown = progress_fraction(Some(&Stage::Transcribing), half, None);
+        assert!(
+            known > unknown,
+            "known {known} should be ahead of unknown {unknown}"
+        );
+        for elapsed in [
+            Duration::ZERO,
+            half,
+            Duration::from_secs_f64(expected - 1.0),
+            Duration::from_secs_f64(expected),
+            Duration::from_secs_f64(expected * 10.0),
+        ] {
+            let f = progress_fraction(Some(&Stage::Transcribing), elapsed, Some(expected));
+            assert!(f <= 0.90, "capped at 0.90 before Done: {f} at {elapsed:?}");
+            assert!(f > 0.0 && f < 1.0, "in (0,1): {f}");
+        }
+        // Before the estimate runs out it is strictly below the cap…
+        let just_before = progress_fraction(
+            Some(&Stage::Transcribing),
+            Duration::from_secs_f64(expected - 1.0),
+            Some(expected),
+        );
+        assert!(just_before < 0.90, "{just_before}");
+        // …and other stages ignore `expected` entirely.
+        assert_eq!(
+            progress_fraction(Some(&Stage::Done), half, Some(expected)),
+            1.0
+        );
+        assert_eq!(
+            progress_fraction(Some(&Stage::ExtractingAudio), half, Some(expected)),
+            progress_fraction(Some(&Stage::ExtractingAudio), half, None)
+        );
+    }
+
+    #[test]
+    fn format_remaining_covers_unknown_running_and_finishing() {
+        // Spec 11 AC1: no estimate → no label; running → "~m:ss left
+        // (estimate)"; past the estimate → "Finishing…", never a fake 0.
+        assert_eq!(format_remaining(Duration::from_secs(10), None), None);
+        assert_eq!(
+            format_remaining(Duration::ZERO, Some(80.0)).as_deref(),
+            Some("~1:20 left (estimate)")
+        );
+        assert_eq!(
+            format_remaining(Duration::from_secs(20), Some(80.0)).as_deref(),
+            Some("~1:00 left (estimate)")
+        );
+        assert_eq!(
+            format_remaining(Duration::from_secs(80), Some(80.0)).as_deref(),
+            Some("Finishing…")
+        );
+        assert_eq!(
+            format_remaining(Duration::from_secs(600), Some(80.0)).as_deref(),
+            Some("Finishing…")
+        );
+    }
+
+    #[test]
+    fn font_definitions_include_readex_and_plex_arabic() {
+        // Spec 10 AC1: embedded faces registered, Proportional leads with
+        // Readex, named heading/button families carry Plex Arabic fallback.
+        let fonts = build_font_definitions();
+        for name in ["readex", "readex-medium", "readex-bold", "plex-arabic"] {
+            assert!(fonts.font_data.contains_key(name), "missing font {name}");
+        }
+        let proportional = fonts
+            .families
+            .get(&egui::FontFamily::Proportional)
+            .expect("proportional family");
+        assert_eq!(proportional.first().map(String::as_str), Some("readex"));
+        assert!(proportional.contains(&"plex-arabic".to_owned()));
+        // Bundled egui defaults remain as last-resort fallback.
+        assert!(proportional.contains(&"Ubuntu-Light".to_owned()));
+
+        let monospace = fonts
+            .families
+            .get(&egui::FontFamily::Monospace)
+            .expect("monospace family");
+        assert_eq!(monospace.first().map(String::as_str), Some("plex-arabic"));
+
+        for family in ["readex-bold", "readex-medium"] {
+            let faces = fonts
+                .families
+                .get(&egui::FontFamily::Name(family.into()))
+                .unwrap_or_else(|| panic!("missing family {family}"));
+            assert_eq!(faces.first().map(String::as_str), Some(family));
+            assert!(faces.contains(&"plex-arabic".to_owned()), "{family}");
         }
     }
 

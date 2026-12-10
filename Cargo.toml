@@ -18,8 +18,11 @@ required-features = ["gui"]
 [dependencies]
 eframe = { version = "0.29", optional = true }
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"], optional = true }
+rustybuzz = "0.20.1"
 sha2 = "0.11.3"
 tempfile = "3"
+ttf-parser = "0.25.1"
+unicode-bidi = "0.3.18"
 ureq = { version = "2", features = ["tls"] }
 zip = "2"
 

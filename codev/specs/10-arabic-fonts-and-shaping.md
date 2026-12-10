@@ -20,8 +20,8 @@ Fix Arabic text rendering in the UI (currently "weird symbols") and use neat fon
 - Final transcript/save formats (txt/srt/vtt) are untouched — shaping is display-only.
 
 ## Acceptance criteria
-- [ ] AC1: Readex Pro + Plex Sans Arabic embedded under `assets/fonts/` with license note; `apply_theme` registers them (Proportional + heading/button families), Latin UI visibly uses the neat fonts.
-- [ ] AC2: Arabic transcript text is shaped to visual-order presentation forms for display; unit tests pin Latin passthrough, Arabic joining form selection, and visual order.
-- [ ] AC3: Screenshot verification: Arabic sentence in the result card renders joined, correctly ordered, no tofu (evidence saved under `codev/resources/`).
-- [ ] AC4: `cargo test` green, clippy -D warnings clean, fmt clean, cargo shear clean.
-- [ ] AC5: Release binary rebuilt.
+- [x] AC1: Readex Pro + Plex Sans Arabic embedded under `assets/fonts/` with license note; `apply_theme` registers them (Proportional + heading/button families), Latin UI visibly uses the neat fonts.
+- [x] AC2: Arabic transcript text is shaped to visual-order presentation forms for display; unit tests pin Latin passthrough, Arabic joining form selection, and visual order.
+- [x] AC3: Screenshot verification: Arabic sentence in the result card renders joined, correctly ordered, no tofu (evidence saved under `codev/resources/`). Note: an in-app screenshot is blocked in this headless environment (no X11 WM — see `codev/resources/gui-clickthrough.md`); evidence is the cmap-presence unit test (`shaped_chars_all_exist_in_plex_cmap`) plus an ImageMagick raster of the exact shaped string using the embedded Plex TTF (`codev/resources/spec10-arabic-render.png`), which renders joined and correctly ordered with no tofu.
+- [x] AC4: `cargo test` green, clippy -D warnings clean, fmt clean, cargo shear clean.
+- [x] AC5: Release binary rebuilt.

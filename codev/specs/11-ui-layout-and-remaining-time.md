@@ -13,8 +13,8 @@ Fix the two user-reported problems with the rebuilt app: (1) the progress displa
 - No behavioral changes beyond duration plumbing for the estimate; save formats untouched.
 
 ## Acceptance criteria
-- [ ] AC1: While running with a known duration, the progress area shows elapsed **and** estimated remaining labelled as an estimate (e.g. "~1:20 left (estimate)"), switching to "Finishing…" past the estimate.
-- [ ] AC2: `parse_duration` helper handles ffmpeg `Duration: HH:MM:SS.cc` lines and rejects non-duration lines; estimate helpers are pure and unit-tested (fraction monotonic, remaining clamps, unknown duration → no ETA).
-- [ ] AC3: Layout reorganized: clear section hierarchy, consistent spacing/grouping, progress+live+result visually distinct; no copy or behavior regressions (existing app tests pass).
-- [ ] AC4: `cargo test` green, clippy -D warnings clean, fmt clean, cargo shear clean.
-- [ ] AC5: Release binary rebuilt and screenshot-verified as far as the headless environment allows.
+- [x] AC1: While running with a known duration, the progress area shows elapsed **and** estimated remaining labelled as an estimate (e.g. "~1:20 left (estimate)"), switching to "Finishing…" past the estimate.
+- [x] AC2: `parse_ffmpeg_duration` helper handles ffmpeg `Duration: HH:MM:SS.cc` lines and rejects non-duration lines; estimate helpers are pure and unit-tested (fraction monotonic, remaining clamps, unknown duration → no ETA).
+- [x] AC3: Layout reorganized: clear section hierarchy, consistent spacing/grouping, progress+live+result visually distinct; no copy or behavior regressions (existing app tests pass).
+- [x] AC4: `cargo test` green, clippy -D warnings clean, fmt clean, cargo shear clean.
+- [x] AC5: Release binary rebuilt and screenshot-verified as far as the headless environment allows (in-app screenshot blocked by no-WM Xvfb; see `codev/resources/gui-clickthrough.md` — the Arabic render evidence was captured via ImageMagick instead).

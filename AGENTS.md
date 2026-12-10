@@ -161,6 +161,10 @@ Agent Farm is configured via `.codev/config.json` at the project root. Created d
 
 Read the full protocol documentation in `codev/protocols/`.
 
+## Headless GUI testing
+
+Bare Xvfb has no window manager, so egui windows stay 1×1 stubs and synthetic input never lands; no X11 WM is installed here (mutter is Wayland-only), so real click-through needs `sudo apt install openbox` first. Until then use headless logic/cmap tests + ImageMagick renders of displayed strings — details in `codev/resources/gui-clickthrough.md`.
+
 ## End-of-session ratchet (Spec 4)
 
 Before the final commit of a session, run the gate the pre-commit hook enforces

@@ -10,3 +10,4 @@ pub mod mock;
 pub mod render;
 pub mod runner;
 pub mod store;
+pub mod textshape;

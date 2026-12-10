@@ -50,16 +50,25 @@ pure-helper extraction below.
 - **Copy text** uses gpui clipboard (`cx.write_to_clipboard`).
 
 ## Acceptance criteria
-- [ ] AC1: `gui` feature builds on gpui 0.3 (eframe dep removed); headless lib
+- [x] AC1: `gui` feature builds on gpui 0.3 (eframe dep removed); headless lib
   build (`--no-default-features`) still works; binary name unchanged.
-- [ ] AC2: Pure helpers live in lib `progress.rs` with their tests passing;
+- [x] AC2: Pure helpers live in lib `progress.rs` with their tests passing;
   lib test count does not drop (94 + ported helper tests).
-- [ ] AC3: Click-through on Xvfb/openbox (recipe in
+- [x] AC3: Click-through on Xvfb/openbox (recipe in
   `codev/resources/gui-clickthrough.md`): initial render, typed path enables
   Transcribe, mock run shows progress + live panel, Cancel returns to idle,
   completion shows result, Save .txt/.srt writes files. Screenshots saved.
-- [ ] AC4: Arabic mock sentence renders in-app joined/correctly ordered with
+- [x] AC4: Arabic mock sentence renders in-app joined/correctly ordered with
   no tofu (whichever shaping path the spike selects); Latin uses Readex.
-- [ ] AC5: `cargo test` green, clippy -D warnings clean, fmt clean,
+- [x] AC5: `cargo test` green, clippy -D warnings clean, fmt clean,
   cargo shear clean.
-- [ ] AC6: Review doc written; release binary rebuilt.
+- [x] AC6: Review doc written; release binary rebuilt.
+
+**AC3 note (honest):** click-through verified for typing/editing, Options/dropdowns,
+run+progress+elapsed/ETA, cancel, completion (Arabic result), Save .txt/.srt,
+Copy, Details/log, custom titlebar drag. The rfd Browse dialog itself could not
+be shown under Xvfb+xdg-portal (dialog thread runs; no portal dialog appears
+headless) — needs a real desktop session to verify. Minimize did not unmap
+under Xvfb/openbox (close uses `cx.quit`, same pattern as verified Cancel).
+Live transcript panel was REMOVED during the fix batch (user request) — chunks
+still flow internally; only the panel/wording is gone.

@@ -85,7 +85,7 @@ fn cli_success_records_args_and_returns_transcript() {
     assert_eq!(out.model_used, ModelSize::Nano);
 
     let argv = read_argv(&argv_file);
-    assert!(argv.contains(&"-m".to_string()), "argv: {argv:?}");
+    assert!(argv.iter().any(|i| i == "-m"), "argv: {argv:?}");
     assert!(
         argv.contains(
             &store
@@ -95,11 +95,11 @@ fn cli_success_records_args_and_returns_transcript() {
         ),
         "nano dir in argv: {argv:?}"
     );
-    assert!(argv.contains(&"--language".to_string()));
-    assert!(argv.contains(&"auto".to_string()));
-    assert!(argv.contains(&"--transcript-mode".to_string()));
-    assert!(argv.contains(&"verbatim".to_string()));
-    assert!(argv.contains(&"/tmp/audio.wav".to_string()));
+    assert!(argv.iter().any(|i| i == "--language"));
+    assert!(argv.iter().any(|i| i == "auto"));
+    assert!(argv.iter().any(|i| i == "--transcript-mode"));
+    assert!(argv.iter().any(|i| i == "verbatim"));
+    assert!(argv.iter().any(|i| i == "/tmp/audio.wav"));
 
     assert!(events.iter().any(|e| matches!(
         e,
@@ -312,7 +312,7 @@ fn cli_word_timestamps_flag_and_output_parsing() {
     assert!(words.iter().all(|w| w.speaker.is_none()));
     let argv = read_argv(&argv_file);
     assert!(
-        argv.contains(&"--word-timestamps".to_string()),
+        argv.iter().any(|i| i == "--word-timestamps"),
         "flag in argv: {argv:?}"
     );
 }
@@ -364,7 +364,7 @@ fn ffmpeg_preparer_builds_expected_argv_and_creates_wav() {
         "wav",
     ] {
         assert!(
-            argv.contains(&expected.to_string()),
+            argv.iter().any(|i| i == expected),
             "missing {expected} in {argv:?}"
         );
     }

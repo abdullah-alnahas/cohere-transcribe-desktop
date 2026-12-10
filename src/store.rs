@@ -404,11 +404,11 @@ mod tests {
             .unwrap();
         let missing = store.missing_model_files(ModelSize::Nano);
         assert!(
-            missing.contains(&"tokenizer.json".to_string()),
+            missing.iter().any(|i| i == "tokenizer.json"),
             "missing={missing:?}"
         );
         assert!(
-            !missing.contains(&"config.json".to_string()),
+            !missing.iter().any(|i| i == "config.json"),
             "missing={missing:?}"
         );
     }
@@ -430,6 +430,7 @@ mod tests {
         std::fs::write(&f, b"").unwrap();
         assert!(store
             .missing_model_files(ModelSize::Nano)
-            .contains(&"model.safetensors".to_string()));
+            .iter()
+            .any(|i| i == "model.safetensors"));
     }
 }

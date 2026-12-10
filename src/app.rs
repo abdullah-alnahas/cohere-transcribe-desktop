@@ -1,15 +1,23 @@
-//! egui application: a thin view over the persistent job worker.
-//! All behaviour lives in `store`/`runner`/`render`/`download`; this
-//! module only collects inputs, issues worker commands, and renders
-//! the worker's event stream. No readiness probe or transcription ever
-//! runs on the GUI thread (Spec 2 AC3/AC7).
+//! gpui application view (Spec 12): a thin view over the persistent
+//! job worker, ported from the egui app (backup at
+//! `/tmp/opencode/app-egui-orig.rs`). All behaviour lives in
+//! `store`/`runner`/`render`/`download`; this module only collects
+//! inputs, issues worker commands, and renders the worker's event
+//! stream. No readiness probe or transcription ever runs on the GUI
+//! thread (Spec 2 AC3/AC7). A 50ms poll loop spawned in the
+//! constructor drains the worker/download/browse channels and syncs
+//! the path text input, exactly as egui's per-frame `update` did.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui;
+use gpui::{
+    div, point, prelude::*, px, relative, rgb, ClipboardItem, Context, Div, Entity, ExternalPaths,
+    Font, FontFallbacks, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Render, Rgba, ScrollHandle, SharedString, Stateful, Subscription, Window,
+};
 
 use cohere_transcribe_desktop::cli::CliTranscriber;
 use cohere_transcribe_desktop::domain::{
@@ -26,7 +34,8 @@ use cohere_transcribe_desktop::progress::{
 use cohere_transcribe_desktop::render::{render_srt, render_txt, render_vtt};
 use cohere_transcribe_desktop::runner::{JobSpec, WorkerDrain, WorkerEvent, WorkerHandle};
 use cohere_transcribe_desktop::store::{model_spec, ModelStore};
-use cohere_transcribe_desktop::textshape::shape_for_display;
+
+use crate::text_input::PathTextInput;
 
 const MEDIA_EXTENSIONS: [&str; 13] = [
     "mp4", "mkv", "webm", "mov", "avi", "m4v", "mp3", "wav", "flac", "ogg", "m4a", "aac", "opus",
@@ -40,181 +49,60 @@ const AUDIO_EXTENSIONS: [&str; 7] = ["mp3", "wav", "flac", "ogg", "m4a", "aac", 
 // Spec 3 design system: warm friendly light (see PRODUCT.md / DESIGN.md).
 // One restrained accent (amber), cream ground, white cards, generous radii
 // and spacing. Every text/background pairing here is contrast-tested (AC1).
+// Colours are `[u8; 3]` RGB triplets so the contrast gate stays a pure,
+// font/toolkit-free function (Spec 12).
 // ---------------------------------------------------------------------------
 
-pub const CREAM: egui::Color32 = egui::Color32::from_rgb(0xFA, 0xF4, 0xEA);
-pub const CARD: egui::Color32 = egui::Color32::from_rgb(0xFF, 0xFF, 0xFF);
-pub const CARD_HOVER: egui::Color32 = egui::Color32::from_rgb(0xFB, 0xF3, 0xE4);
-pub const AMBER: egui::Color32 = egui::Color32::from_rgb(0xB4, 0x53, 0x09);
-pub const AMBER_DARK: egui::Color32 = egui::Color32::from_rgb(0x92, 0x40, 0x0E);
-pub const AMBER_TINT: egui::Color32 = egui::Color32::from_rgb(0xF3, 0xD9, 0xB8);
-pub const INK: egui::Color32 = egui::Color32::from_rgb(0x29, 0x20, 0x18);
-pub const MUTED: egui::Color32 = egui::Color32::from_rgb(0x6F, 0x5F, 0x4C);
-pub const BORDER: egui::Color32 = egui::Color32::from_rgb(0xE3, 0xD5, 0xBE);
-pub const ERROR_TEXT: egui::Color32 = egui::Color32::from_rgb(0xB3, 0x26, 0x1E);
-pub const OK_TEXT: egui::Color32 = egui::Color32::from_rgb(0x27, 0x63, 0x2A);
+pub const CREAM: [u8; 3] = [0xFA, 0xF4, 0xEA];
+pub const CARD: [u8; 3] = [0xFF, 0xFF, 0xFF];
+pub const CARD_HOVER: [u8; 3] = [0xFB, 0xF3, 0xE4];
+pub const AMBER: [u8; 3] = [0xB4, 0x53, 0x09];
+pub const AMBER_DARK: [u8; 3] = [0x92, 0x40, 0x0E];
+pub const AMBER_TINT: [u8; 3] = [0xF3, 0xD9, 0xB8];
+/// Titlebar ground (gpui client decorations, Linux): a shade
+/// deeper than the cream page so the drag bar reads as chrome.
+pub const TITLEBAR: [u8; 3] = [0xF1, 0xE6, 0xD2];
+pub const INK: [u8; 3] = [0x29, 0x20, 0x18];
+pub const MUTED: [u8; 3] = [0x6F, 0x5F, 0x4C];
+pub const BORDER: [u8; 3] = [0xE3, 0xD5, 0xBE];
+pub const ERROR_TEXT: [u8; 3] = [0xB3, 0x26, 0x1E];
+pub const OK_TEXT: [u8; 3] = [0x27, 0x63, 0x2A];
+pub const WHITE: [u8; 3] = [0xFF, 0xFF, 0xFF];
 
-fn round(r: f32) -> egui::Rounding {
-    egui::Rounding::same(r)
+/// gpui colour for an `[u8; 3]` RGB triplet.
+fn col(c: [u8; 3]) -> Rgba {
+    rgb((u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]))
 }
 
-/// Font definitions for the whole UI (Spec 10): Readex Pro for Latin,
-/// IBM Plex Sans Arabic for Arabic glyphs and presentation forms.
-/// Starts from egui's defaults so the bundled fonts stay as a last-resort
-/// fallback. Pure/testable — `apply_theme` installs the result.
-pub fn build_font_definitions() -> egui::FontDefinitions {
-    let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(
-        "readex".to_owned(),
-        egui::FontData::from_static(include_bytes!("../assets/fonts/ReadexPro-Regular.ttf")),
-    );
-    fonts.font_data.insert(
-        "readex-medium".to_owned(),
-        egui::FontData::from_static(include_bytes!("../assets/fonts/ReadexPro-Medium.ttf")),
-    );
-    fonts.font_data.insert(
-        "readex-bold".to_owned(),
-        egui::FontData::from_static(include_bytes!("../assets/fonts/ReadexPro-Bold.ttf")),
-    );
-    fonts.font_data.insert(
-        "plex-arabic".to_owned(),
-        egui::FontData::from_static(include_bytes!(
-            "../assets/fonts/IBMPlexSansArabic-Regular.ttf"
-        )),
-    );
+/// Embedded font faces (Spec 10): Readex Pro for Latin, IBM Plex Sans
+/// Arabic as fallback for Arabic glyphs/presentation forms. Registered
+/// once in `main` via `add_fonts`; the family names are the contract
+/// `base_font` builds on.
+pub const FONT_FAMILY: &str = "Readex Pro";
+pub const FONT_FALLBACK_FAMILY: &str = "IBM Plex Sans Arabic";
+pub const FONT_FILES: [&[u8]; 4] = [
+    include_bytes!("../assets/fonts/ReadexPro-Regular.ttf"),
+    include_bytes!("../assets/fonts/ReadexPro-Medium.ttf"),
+    include_bytes!("../assets/fonts/ReadexPro-Bold.ttf"),
+    include_bytes!("../assets/fonts/IBMPlexSansArabic-Regular.ttf"),
+];
 
-    // Capture egui's default fallback lists before replacing them.
-    let proportional_defaults = fonts
-        .families
-        .get(&egui::FontFamily::Proportional)
-        .cloned()
-        .unwrap_or_default();
-    let monospace_defaults = fonts
-        .families
-        .get(&egui::FontFamily::Monospace)
-        .cloned()
-        .unwrap_or_default();
-
-    let mut proportional = vec!["readex".to_owned(), "plex-arabic".to_owned()];
-    proportional.extend(proportional_defaults.iter().cloned());
-    fonts
-        .families
-        .insert(egui::FontFamily::Proportional, proportional);
-
-    let mut monospace = vec!["plex-arabic".to_owned()];
-    monospace.extend(monospace_defaults);
-    fonts
-        .families
-        .insert(egui::FontFamily::Monospace, monospace);
-
-    let mut bold = vec!["readex-bold".to_owned(), "plex-arabic".to_owned()];
-    bold.extend(proportional_defaults.iter().cloned());
-    fonts
-        .families
-        .insert(egui::FontFamily::Name("readex-bold".into()), bold);
-
-    let mut medium = vec!["readex-medium".to_owned(), "plex-arabic".to_owned()];
-    medium.extend(proportional_defaults.iter().cloned());
-    fonts
-        .families
-        .insert(egui::FontFamily::Name("readex-medium".into()), medium);
-
-    fonts
-}
-
-/// Apply the Spec 3 warm-light theme. Called once from `main` with the
-/// creation context; pure view styling, no behaviour lives here.
-pub fn apply_theme(ctx: &egui::Context) {
-    let mut style = egui::Style::default();
-    let mut v = egui::Visuals::light();
-    v.panel_fill = CREAM;
-    v.window_fill = CARD;
-    v.extreme_bg_color = CARD;
-    v.faint_bg_color = egui::Color32::from_rgb(0xF3, 0xEA, 0xD9);
-    v.code_bg_color = CARD_HOVER;
-    v.hyperlink_color = AMBER;
-    v.error_fg_color = ERROR_TEXT;
-    v.warn_fg_color = AMBER_DARK;
-    v.selection.bg_fill = AMBER_TINT;
-    v.selection.stroke = egui::Stroke::new(1.0_f32, INK);
-    v.window_rounding = round(12.0);
-    v.window_stroke = egui::Stroke::new(1.0_f32, BORDER);
-    v.menu_rounding = round(10.0);
-
-    let w = &mut v.widgets;
-    w.noninteractive.bg_fill = egui::Color32::TRANSPARENT;
-    w.noninteractive.weak_bg_fill = CARD;
-    w.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
-    w.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, INK);
-    w.noninteractive.rounding = round(10.0);
-
-    w.inactive.bg_fill = CARD;
-    w.inactive.weak_bg_fill = CARD;
-    w.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
-    w.inactive.fg_stroke = egui::Stroke::new(1.0_f32, INK);
-    w.inactive.rounding = round(10.0);
-
-    w.hovered.bg_fill = CARD_HOVER;
-    w.hovered.weak_bg_fill = CARD_HOVER;
-    w.hovered.bg_stroke = egui::Stroke::new(1.0_f32, AMBER);
-    w.hovered.fg_stroke = egui::Stroke::new(1.0_f32, INK);
-    w.hovered.rounding = round(10.0);
-
-    w.active.bg_fill = AMBER_TINT;
-    w.active.weak_bg_fill = AMBER_TINT;
-    w.active.bg_stroke = egui::Stroke::new(1.0_f32, AMBER_DARK);
-    w.active.fg_stroke = egui::Stroke::new(1.0_f32, INK);
-    w.active.rounding = round(10.0);
-
-    w.open.bg_fill = CARD_HOVER;
-    w.open.weak_bg_fill = CARD_HOVER;
-    w.open.bg_stroke = egui::Stroke::new(1.0_f32, AMBER);
-    w.open.fg_stroke = egui::Stroke::new(1.0_f32, INK);
-    w.open.rounding = round(10.0);
-
-    style.visuals = v;
-
-    // Generous, friendly spacing (Spec 3): roomier than egui defaults so
-    // controls are easy to hit and groups read at a glance.
-    style.spacing.item_spacing = egui::vec2(10.0, 10.0);
-    style.spacing.button_padding = egui::vec2(16.0, 9.0);
-    style.spacing.window_margin = egui::Margin::same(18.0);
-    style.spacing.indent = 18.0;
-    style.spacing.interact_size.y = 30.0;
-    style.spacing.combo_width = 180.0;
-
-    // Type scale (Spec 10): Readex Pro faces embedded under assets/fonts/,
-    // IBM Plex Sans Arabic as fallback for Arabic glyphs/presentation forms.
-    // A calm 15px body, a clear 22px heading, small print kept readable.
-    style.text_styles.insert(
-        egui::TextStyle::Heading,
-        egui::FontId::new(22.0, egui::FontFamily::Name("readex-bold".into())),
-    );
-    style.text_styles.insert(
-        egui::TextStyle::Body,
-        egui::FontId::new(15.0, egui::FontFamily::Proportional),
-    );
-    style.text_styles.insert(
-        egui::TextStyle::Button,
-        egui::FontId::new(15.0, egui::FontFamily::Name("readex-medium".into())),
-    );
-    style.text_styles.insert(
-        egui::TextStyle::Small,
-        egui::FontId::new(12.5, egui::FontFamily::Proportional),
-    );
-
-    // The AC1 contrast gate also guards at runtime (debug builds): if a
-    // future palette tweak breaks AA, it fails loudly here, not silently.
-    debug_assert!(contrast_ratio(INK, CREAM) >= 4.5);
-    debug_assert!(contrast_ratio(MUTED, CREAM) >= 4.5);
-    debug_assert!(contrast_ratio(egui::Color32::WHITE, AMBER) >= 4.5);
-
-    ctx.set_fonts(build_font_definitions());
-    ctx.set_style(style);
+/// Base UI font (Spec 12 replaces egui's `build_font_definitions`):
+/// Readex Pro with IBM Plex Sans Arabic fallback. Bold/medium faces
+/// are selected per element via `FontWeight` (font-kit matches the
+/// embedded weights by family name).
+pub fn base_font() -> Font {
+    Font {
+        family: FONT_FAMILY.into(),
+        fallbacks: Some(FontFallbacks::from_fonts(vec![
+            FONT_FALLBACK_FAMILY.to_string()
+        ])),
+        ..Default::default()
+    }
 }
 
 /// WCAG 2.x relative luminance of an sRGB colour.
-fn relative_luminance(c: egui::Color32) -> f64 {
+fn relative_luminance(c: [u8; 3]) -> f64 {
     fn lin(v: u8) -> f64 {
         let s = f64::from(v) / 255.0;
         if s <= 0.04045 {
@@ -223,11 +111,11 @@ fn relative_luminance(c: egui::Color32) -> f64 {
             ((s + 0.055) / 1.055).powf(2.4)
         }
     }
-    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+    0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
 }
 
 /// WCAG contrast ratio between two colours (1.0 = identical, 21.0 = black/white).
-pub fn contrast_ratio(a: egui::Color32, b: egui::Color32) -> f64 {
+pub fn contrast_ratio(a: [u8; 3], b: [u8; 3]) -> f64 {
     let (l1, l2) = (relative_luminance(a), relative_luminance(b));
     let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
     (hi + 0.05) / (lo + 0.05)
@@ -250,7 +138,41 @@ struct CompletedJob {
     transcript: Transcript,
 }
 
-pub struct App {
+/// Which inline accordion dropdown (Spec 12 replaces egui's ComboBox
+/// popups) is currently open under Options.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DropdownKind {
+    Model,
+    Language,
+    Mode,
+}
+
+/// Change fingerprint compared across poll ticks (see `poll_snapshot`).
+#[derive(PartialEq)]
+struct PollSnapshot {
+    path_text: String,
+    logs_len: usize,
+    last_log: Option<String>,
+    error: Option<String>,
+    notice: Option<String>,
+    ready_pending: bool,
+    ready_ok: bool,
+    running: bool,
+    downloading: bool,
+    has_completed: bool,
+    word_timestamps: bool,
+    model: ModelSize,
+}
+
+/// Which scrollable region a custom scrollbar thumb belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScrollKind {
+    Main,
+    Result,
+    Log,
+}
+
+pub struct TranscribeView {
     store: ModelStore,
     worker: WorkerHandle,
     worker_dead: bool,
@@ -258,6 +180,7 @@ pub struct App {
 
     /// Single source of truth for the media to transcribe. Browse and
     /// drag-and-drop write into it; user edits always win (Spec 2 AC1).
+    /// Mirrored into the text input entity by the poll loop.
     path_text: String,
     model: ModelSize,
     /// `"auto"` or a language code.
@@ -272,7 +195,7 @@ pub struct App {
     current_job: Option<JobId>,
     /// Readiness for `ready.0`; `None` (or a different model) = checking.
     ready: Option<(ModelSize, Result<(), TranscribeError>)>,
-    dl_rx: Option<std::sync::mpsc::Receiver<DownloadEvent>>,
+    dl_rx: Option<Receiver<DownloadEvent>>,
     dl_cancel: Option<CancelToken>,
     logs: Vec<String>,
     completed: Option<CompletedJob>,
@@ -296,10 +219,45 @@ pub struct App {
     current_duration: Option<f64>,
     /// Model the running job was started with, for the estimate rate.
     job_model: Option<ModelSize>,
+
+    // --- gpui-only view state (no egui equivalent) ---
+    path_input: Entity<PathTextInput>,
+    options_open: bool,
+    details_open: bool,
+    open_dropdown: Option<DropdownKind>,
+    /// In-flight browse dialog (background thread → mpsc result).
+    browse_rx: Option<Receiver<Option<PathBuf>>>,
+    /// Active scrollbar-thumb drag: (kind, start mouse y, start
+    /// scroll magnitude, track height, max scroll magnitude).
+    scroll_drag: Option<(ScrollKind, Pixels, Pixels, f32, f32)>,
+    main_scroll: ScrollHandle,
+    /// Scroll ranges as last seen by `render`. ScrollHandle values
+    /// update during layout, one frame after the content that caused
+    /// them: poll compares against these so a scrollbar that becomes
+    /// necessary (e.g. the result card appearing) is repainted once
+    /// the range is known, instead of staying stale on an idle poll.
+    main_max_seen: f32,
+    result_max_seen: f32,
+    log_max_seen: f32,
+    result_scroll: ScrollHandle,
+    log_scroll: ScrollHandle,
+    options_scroll: ScrollHandle,
+    /// Poll iterations so far; drives the spinner glyph frames.
+    tick: u64,
+    /// Kept alive so the quit hook stays registered. See `Drop` too:
+    /// window-close without app-quit (e.g. view released first) still
+    /// cancels via `Drop`.
+    _quit_subscription: Subscription,
 }
 
-impl App {
-    pub fn new() -> Self {
+impl TranscribeView {
+    pub fn new(path_input: Entity<PathTextInput>, cx: &mut Context<Self>) -> Self {
+        // The AC1 contrast gate also guards at runtime (debug builds):
+        // if a future palette tweak breaks AA, it fails loudly here,
+        // not silently (as in egui's `apply_theme`).
+        debug_assert!(contrast_ratio(INK, CREAM) >= 4.5);
+        debug_assert!(contrast_ratio(MUTED, CREAM) >= 4.5);
+        debug_assert!(contrast_ratio(WHITE, AMBER) >= 4.5);
         let store = ModelStore::new();
         let mock_mode = std::env::var("COHERE_TRANSCRIBE_MOCK").is_ok_and(|v| v == "1");
         // Screenshot/demo aid (Spec 10 AC3): override the mock transcript
@@ -332,7 +290,23 @@ impl App {
                 (preparer, transcriber)
             }
         });
-        let mut app = Self {
+
+        // Window closing / app quit (Spec 2 AC3, egui's `on_exit`):
+        // gpui 0.3 has `Context::on_app_quit`, fired when the app quits
+        // (last window closed → `cx.quit()` in `main`). Cancel in-flight
+        // work instead of orphaning child processes, then ask the
+        // worker to stop. `Drop` below covers view-release paths where
+        // the app itself keeps running.
+        let quit_subscription = cx.on_app_quit(|this, _cx| {
+            this.cancel_job();
+            if let Some(c) = &this.dl_cancel {
+                c.cancel();
+            }
+            this.worker.shutdown();
+            async move {}
+        });
+
+        let mut view = Self {
             store,
             worker,
             worker_dead: false,
@@ -360,10 +334,96 @@ impl App {
             job_started: None,
             current_duration: None,
             job_model: None,
+            path_input,
+            options_open: false,
+            details_open: false,
+            open_dropdown: None,
+            browse_rx: None,
+            main_scroll: ScrollHandle::new(),
+            main_max_seen: 0.0,
+            result_max_seen: 0.0,
+            log_max_seen: 0.0,
+            scroll_drag: None,
+            result_scroll: ScrollHandle::new(),
+            log_scroll: ScrollHandle::new(),
+            options_scroll: ScrollHandle::new(),
+            tick: 0,
+            _quit_subscription: quit_subscription,
         };
-        app.refresh_ready();
-        app.worker.capabilities();
-        app
+        view.refresh_ready();
+        view.worker.capabilities();
+
+        // Poll loop (egui's per-frame drains): every 50ms drain the
+        // worker/download/browse channels, sync the text input both
+        // ways, and repaint only when something changed (or while busy
+        // / a readiness check is pending, so spinners and the elapsed
+        // clock stay alive). Ends when the view is dropped.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+            if this.update(cx, |view, cx| view.poll(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+
+        view
+    }
+
+    /// One poll iteration: drains + input sync + conditional repaint.
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        self.tick = self.tick.wrapping_add(1);
+        let before = self.poll_snapshot();
+        self.drain_worker();
+        self.drain_downloads();
+        self.drain_browse(cx);
+        // Pull typed edits into the source of truth. Programmatic sets
+        // (browse/drop) already pushed into the input via
+        // `apply_path_text`, so they read back as equal here.
+        let input_text = self.path_input.read(cx).text().to_owned();
+        if input_text != self.path_text {
+            self.path_text = input_text;
+        }
+        let busy = self.is_busy();
+        self.path_input.update(cx, |input, _cx| {
+            input.disabled = busy;
+        });
+        let scroll_range_changed = f32::from(self.main_scroll.max_offset().y) != self.main_max_seen
+            || f32::from(self.result_scroll.max_offset().y) != self.result_max_seen
+            || f32::from(self.log_scroll.max_offset().y) != self.log_max_seen;
+        if before != self.poll_snapshot() || busy || self.ready_pending() || scroll_range_changed {
+            cx.notify();
+        }
+    }
+
+    /// Cheap change fingerprint for `poll`: everything the render
+    /// reads that can change without a click.
+    fn poll_snapshot(&self) -> PollSnapshot {
+        PollSnapshot {
+            path_text: self.path_text.clone(),
+            logs_len: self.logs.len(),
+            last_log: self.logs.last().cloned(),
+            error: self.error.clone(),
+            notice: self.notice.clone(),
+            ready_pending: self.ready_pending(),
+            ready_ok: self.ready_ok(),
+            running: self.is_running(),
+            downloading: self.is_downloading(),
+            has_completed: self.completed.is_some(),
+            word_timestamps: self.capabilities.word_timestamps,
+            model: self.model,
+        }
+    }
+
+    /// Set the path everywhere at once: the field and the text input
+    /// entity the user sees/edit. Used by browse results and drops.
+    fn apply_path_text(&mut self, text: String, cx: &mut Context<Self>) {
+        self.path_text = text.clone();
+        let input = self.path_input.clone();
+        input.update(cx, |input, cx| {
+            input.set_text(text, cx);
+        });
     }
 
     /// Ask the worker to re-check readiness for the selected model.
@@ -445,6 +505,12 @@ impl App {
     fn cancel_job(&mut self) {
         if let RunState::Running { cancel, .. } = &self.state {
             cancel.cancel();
+        }
+    }
+
+    fn cancel_download(&self) {
+        if let Some(c) = &self.dl_cancel {
+            c.cancel();
         }
     }
 
@@ -623,20 +689,44 @@ impl App {
 
     /// Open the media file picker and put the choice into the path
     /// field — the single source of truth (see `effective_source`).
+    /// The dialog runs on a background thread (a blocking modal would
+    /// freeze the gpui main loop); the result is applied in `poll`
+    /// via `drain_browse`, with the egui version's exact notices.
     fn browse_for_file(&mut self) {
-        let picked = rfd::FileDialog::new()
-            .add_filter("Audio and video", &MEDIA_EXTENSIONS)
-            .add_filter("Audio files only", &AUDIO_EXTENSIONS)
-            .pick_file();
-        match picked {
-            Some(p) => {
-                self.path_text = p.to_string_lossy().to_string();
+        if self.browse_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .add_filter("Audio and video", &MEDIA_EXTENSIONS)
+                .add_filter("Audio files only", &AUDIO_EXTENSIONS)
+                .pick_file();
+            let _ = tx.send(picked);
+        });
+        self.browse_rx = Some(rx);
+    }
+
+    fn drain_browse(&mut self, cx: &mut Context<Self>) {
+        let result = match &self.browse_rx {
+            Some(rx) => rx.try_recv(),
+            None => return,
+        };
+        match result {
+            Ok(Some(p)) => {
+                self.browse_rx = None;
+                self.apply_path_text(p.to_string_lossy().into_owned(), cx);
                 self.notice = None;
             }
-            None => {
+            Ok(None) => {
+                self.browse_rx = None;
                 self.notice =
                     Some("No file chosen. You can also drop a file onto this window.".to_string());
                 self.error = None;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.browse_rx = None;
             }
         }
     }
@@ -692,13 +782,1035 @@ impl App {
     /// Why the Transcribe button is unavailable, shown as a hover hint
     /// so a greyed-out button never leaves the user guessing (Spec 3).
     fn disabled_reason(&self) -> &'static str {
-        if self.is_busy() {
-            "Please wait for the current task to finish."
-        } else if !self.ready_ok() {
-            "Fix the problem shown above to enable transcription."
-        } else {
-            "Choose a file in Step 1 first."
+        disabled_reason_for(self.is_busy(), self.ready_ok())
+    }
+
+    fn copy_transcript(&mut self, cx: &mut Context<Self>) {
+        let text = self
+            .completed
+            .as_ref()
+            .map(|c| c.transcript.text.clone())
+            .unwrap_or_default();
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.notice = Some("Transcript copied to clipboard.".to_string());
+        self.error = None;
+    }
+
+    // --- Render sections (same order/copy as the egui layout) ---
+
+    fn header_section(&self) -> Div {
+        let mut header = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .w_full()
+            .child(
+                div()
+                    .text_size(px(22.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(col(INK))
+                    .child("Turn a recording into text"),
+            )
+            .child(
+                div()
+                    .text_color(col(MUTED))
+                    .child("Works entirely on your computer — nothing is uploaded."),
+            );
+        if self.mock_mode {
+            header = header.child(div().text_color(col(AMBER_DARK)).child(
+                "Mock mode is on (COHERE_TRANSCRIBE_MOCK=1): results are fake, \
+                     no real transcription happens.",
+            ));
         }
+        header
+    }
+
+    fn step1_section(&self, cx: &mut Context<Self>) -> Div {
+        let busy = self.is_busy();
+        let top: Div = match self.selected_media() {
+            Some(path) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                let mut change = button_div("change-file", "Change…", !busy, false);
+                if !busy {
+                    change = change.on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev, _window, cx| {
+                            this.browse_for_file();
+                            cx.notify();
+                        }),
+                    );
+                }
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .w_full()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(div().text_size(px(18.)).text_ellipsis().child(name))
+                            .child(
+                                div()
+                                    .text_color(col(MUTED))
+                                    .text_ellipsis()
+                                    .child(path.display().to_string()),
+                            ),
+                    )
+                    .child(change)
+            }
+            None => {
+                let mut choose = button_div("choose-file", "Choose a file…", !busy, false);
+                if !busy {
+                    choose = choose.on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev, _window, cx| {
+                            this.browse_for_file();
+                            cx.notify();
+                        }),
+                    );
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(6.))
+                    .w_full()
+                    .py(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(18.))
+                            .child("Drop a video or audio file here"),
+                    )
+                    .child(div().text_color(col(MUTED)).child("or"))
+                    .child(choose)
+            }
+        };
+        let card = card_div(CARD, BORDER, false)
+            .child(top)
+            .child(
+                div()
+                    .text_color(col(MUTED))
+                    .child("Or type or paste a path:"),
+            )
+            .child(self.path_input.clone());
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .w_full()
+            .child(step_title("1 \u{00B7} Choose a file"))
+            .child(card)
+    }
+
+    fn options_section(&self, cx: &mut Context<Self>) -> Div {
+        let mut header = div()
+            .id("options-toggle")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .child(div().child(if self.options_open { "▾" } else { "▸" }))
+            .child(step_title("Options"));
+        header = header.on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _ev, _window, cx| {
+                this.options_open = !this.options_open;
+                cx.notify();
+            }),
+        );
+        let body = if self.options_open {
+            Some(self.options_card(cx))
+        } else {
+            None
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .w_full()
+            .child(header)
+            .when_some(body, |this, body| this.child(body))
+    }
+
+    fn options_card(&self, cx: &mut Context<Self>) -> Div {
+        let busy = self.is_busy();
+        let mut card = card_div(CARD, BORDER, false)
+            .child(self.dropdown_row(
+                cx,
+                DropdownKind::Model,
+                "Model",
+                self.model.label().to_string(),
+                "model-dropdown",
+            ))
+            .child(self.dropdown_row(
+                cx,
+                DropdownKind::Language,
+                "Language",
+                if self.lang_code == "auto" {
+                    "Auto-detect".to_string()
+                } else {
+                    self.lang_code.clone()
+                },
+                "language-dropdown",
+            ))
+            .child(self.dropdown_row(
+                cx,
+                DropdownKind::Mode,
+                "Transcript style",
+                match self.mode {
+                    TranscriptMode::Verbatim => "Verbatim (exact words)".to_string(),
+                    TranscriptMode::Clean => "Clean (tidier sentences)".to_string(),
+                },
+                "mode-dropdown",
+            ));
+
+        // Word-timestamps checkbox + model cost, as in the egui row.
+        let wt_enabled = self.capabilities.word_timestamps;
+        let mut toggle = div()
+            .id("word-timestamps-toggle")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(18.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(if wt_enabled { col(AMBER) } else { col(BORDER) })
+                    .bg(if self.word_timestamps {
+                        col(AMBER_TINT)
+                    } else {
+                        col(CARD)
+                    })
+                    .text_size(px(12.))
+                    .child(if self.word_timestamps { "✓" } else { "" }),
+            )
+            .child(
+                div()
+                    .text_color(if wt_enabled { col(INK) } else { col(MUTED) })
+                    .child("Include word timestamps (for subtitles)"),
+            );
+        if wt_enabled && !busy {
+            toggle = toggle.cursor_pointer().on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev, _window, cx| {
+                    this.word_timestamps = !this.word_timestamps;
+                    cx.notify();
+                }),
+            );
+        } else if !wt_enabled {
+            toggle = with_hint(
+                toggle,
+                "This backend does not report word timestamps; \
+                 subtitle files fall back to plain-text cues.",
+            );
+        }
+        card = card.child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(10.))
+                .w_full()
+                .child(toggle)
+                .child(div().text_color(col(MUTED)).child(format!(
+                    "{} model · {}",
+                    self.model.dir_name(),
+                    model_cost_text(self.model)
+                ))),
+        );
+        card.when(busy, |this| this.opacity(0.6))
+    }
+
+    fn dropdown_row(
+        &self,
+        cx: &mut Context<Self>,
+        kind: DropdownKind,
+        label: &'static str,
+        selected: String,
+        toggle_id: &'static str,
+    ) -> Div {
+        let busy = self.is_busy();
+        let open = self.open_dropdown == Some(kind);
+        let mut toggle = div()
+            .id(toggle_id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .px(px(10.))
+            .py(px(7.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(if open { col(AMBER) } else { col(BORDER) })
+            .bg(col(CARD))
+            .text_color(if busy { col(MUTED) } else { col(INK) })
+            .child(selected)
+            .child(div().text_color(col(MUTED)).child("▾"));
+        if !busy {
+            toggle = toggle
+                .cursor_pointer()
+                .hover(|s| s.bg(col(CARD_HOVER)))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _ev, _window, cx| {
+                        this.open_dropdown = if this.open_dropdown == Some(kind) {
+                            None
+                        } else {
+                            Some(kind)
+                        };
+                        cx.notify();
+                    }),
+                );
+        }
+        let mut column = div().flex().flex_col().gap(px(6.)).flex_1().child(toggle);
+        if open && !busy {
+            column = column.child(match kind {
+                DropdownKind::Model => {
+                    let nano = option_row(
+                        "model-nano",
+                        ModelSize::Nano.label(),
+                        self.model == ModelSize::Nano,
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev, _window, cx| {
+                            if this.model != ModelSize::Nano {
+                                this.model = ModelSize::Nano;
+                                this.refresh_ready();
+                            }
+                            this.open_dropdown = None;
+                            cx.notify();
+                        }),
+                    );
+                    let full = option_row(
+                        "model-full",
+                        ModelSize::Full.label(),
+                        self.model == ModelSize::Full,
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev, _window, cx| {
+                            if this.model != ModelSize::Full {
+                                this.model = ModelSize::Full;
+                                this.refresh_ready();
+                            }
+                            this.open_dropdown = None;
+                            cx.notify();
+                        }),
+                    );
+                    div()
+                        .id("model-options")
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .bg(col(CARD))
+                        .border_1()
+                        .border_color(col(BORDER))
+                        .rounded(px(10.))
+                        .p(px(4.))
+                        .shadow_md()
+                        .child(nano)
+                        .child(full)
+                }
+                DropdownKind::Language => {
+                    let mut rows: Vec<Stateful<Div>> = Vec::new();
+                    let mut values: Vec<(String, String)> =
+                        vec![("auto".to_string(), "Auto-detect".to_string())];
+                    for code in Language::SUPPORTED {
+                        values.push((code.to_string(), code.to_string()));
+                    }
+                    for (value, text) in values {
+                        let selected = self.lang_code == value;
+                        let id = format!("language-{value}");
+                        let row_value = value.clone();
+                        let row = option_row(id, &text, selected).on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(move |this, _ev, _window, cx| {
+                                this.lang_code = row_value.clone();
+                                this.open_dropdown = None;
+                                cx.notify();
+                            }),
+                        );
+                        rows.push(row);
+                    }
+                    div()
+                        .id("language-options")
+                        .h(px(180.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.options_scroll)
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .w_full()
+                        .bg(col(CARD))
+                        .border_1()
+                        .border_color(col(BORDER))
+                        .rounded(px(10.))
+                        .p(px(4.))
+                        .shadow_md()
+                        .children(rows)
+                }
+                DropdownKind::Mode => {
+                    let verbatim = option_row(
+                        "mode-verbatim",
+                        "Verbatim (exact words)",
+                        self.mode == TranscriptMode::Verbatim,
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev, _window, cx| {
+                            this.mode = TranscriptMode::Verbatim;
+                            this.open_dropdown = None;
+                            cx.notify();
+                        }),
+                    );
+                    let clean = option_row(
+                        "mode-clean",
+                        "Clean (tidier sentences)",
+                        self.mode == TranscriptMode::Clean,
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev, _window, cx| {
+                            this.mode = TranscriptMode::Clean;
+                            this.open_dropdown = None;
+                            cx.notify();
+                        }),
+                    );
+                    div()
+                        .id("mode-options")
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .bg(col(CARD))
+                        .border_1()
+                        .border_color(col(BORDER))
+                        .rounded(px(10.))
+                        .p(px(4.))
+                        .shadow_md()
+                        .child(verbatim)
+                        .child(clean)
+                }
+            });
+        }
+        div()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(px(10.))
+            .w_full()
+            .child(div().w(px(118.)).flex_none().pt(px(6.)).child(label))
+            .child(column)
+    }
+
+    fn step2_section(&self, cx: &mut Context<Self>) -> Div {
+        let busy = self.is_busy();
+        let mut card = card_div(CARD, BORDER, false);
+
+        if self.ready_pending() {
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child("Checking that everything is ready…"),
+            );
+        } else if let Some((_, Err(e))) = &self.ready {
+            let downloadable = repairable_by_download(e);
+            card = card.child(div().text_color(col(ERROR_TEXT)).child(format!(
+                "Not ready yet: {e}. Downloaded files live in {}",
+                self.store.cache_root().display()
+            )));
+            // Repair is also offered for a corrupt installed
+            // binary that fails its probe (Spec 2 AC4).
+            if downloadable && !self.mock_mode {
+                let mut row = div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.));
+                let mut download = button_div(
+                    "download-missing",
+                    format!(
+                        "Download the missing pieces ({} model, {})",
+                        self.model.dir_name(),
+                        model_cost_text(self.model)
+                    ),
+                    !busy,
+                    false,
+                );
+                if !busy {
+                    download = download.on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev, _window, cx| {
+                            this.start_download();
+                            cx.notify();
+                        }),
+                    );
+                }
+                row = row.child(download);
+                if self.is_downloading() {
+                    let mut cancel =
+                        button_div("cancel-download-ready", "Cancel download", true, false);
+                    cancel = cancel.on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _ev, _window, cx| {
+                            this.cancel_download();
+                            cx.notify();
+                        }),
+                    );
+                    row = row.child(cancel);
+                }
+                card = card.child(row);
+            }
+        } else if self.ready_ok() {
+            card = card.child(div().text_color(col(MUTED)).child("Ready to transcribe."));
+        }
+        // Exactly one banner at a time: error wins.
+        if let Some(err) = &self.error {
+            card = card.child(div().text_color(col(ERROR_TEXT)).child(err.clone()));
+        } else if let Some(note) = &self.notice {
+            card = card.child(div().text_color(col(OK_TEXT)).child(note.clone()));
+        }
+
+        if self.is_downloading() {
+            let mut cancel = button_div("cancel-download", "Cancel download", true, false);
+            cancel = cancel.on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev, _window, cx| {
+                    this.cancel_download();
+                    cx.notify();
+                }),
+            );
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child("Downloading… progress shows in Details below.")
+                    .child(cancel),
+            );
+        } else if let RunState::Running { stage, .. } = &self.state {
+            let label = stage.as_ref().map(stage_label).unwrap_or_default();
+            let elapsed = self.job_started.map(|t| t.elapsed()).unwrap_or_default();
+            // Spec 11: the same expected-total model drives both the
+            // bar and the remaining label, so they can never contradict.
+            let expected = match (self.current_duration, self.job_model) {
+                (Some(d), Some(m)) => Some(expected_total_seconds(d, m)),
+                _ => None,
+            };
+            // Stage-mapped progress (Spec 9): moves honestly, never
+            // fakes a precise percent.
+            let frac = progress_fraction(stage.as_ref(), elapsed, expected);
+            let mut row = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.))
+                .w_full()
+                .child(format!("{label} ({})", format_elapsed(elapsed)));
+            if let Some(remaining) = format_remaining(elapsed, expected) {
+                row = row.child(div().text_color(col(MUTED)).child(remaining));
+            }
+            let mut cancel = button_div("cancel-job", "Cancel", true, false);
+            cancel = cancel.on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev, _window, cx| {
+                    this.cancel_job();
+                    cx.notify();
+                }),
+            );
+            row = row.child(div().flex_1()).child(cancel);
+            card = card
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(12.))
+                        .rounded(px(6.))
+                        .bg(col(AMBER_TINT))
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(frac))
+                                .rounded(px(6.))
+                                .bg(col(AMBER)),
+                        ),
+                )
+                .child(row);
+        } else {
+            let can_start = !busy && self.ready_ok() && self.selected_media().is_some();
+            let mut button = button_div("transcribe", "Transcribe to text", can_start, true)
+                .w_full()
+                .h(px(44.));
+            if can_start {
+                button = button.on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _ev, _window, cx| {
+                        this.start_job();
+                        cx.notify();
+                    }),
+                );
+            } else {
+                button = with_hint(button, self.disabled_reason());
+            }
+            card = card.child(button);
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .w_full()
+            .child(step_title("2 \u{00B7} Transcribe to text"))
+            .child(card)
+    }
+
+    /// Custom visible scrollbar overlay (gpui draws no native
+    /// scrollbar for overflow containers): a slim track on the
+    /// right edge with a draggable thumb sized/positioned from the
+    /// `ScrollHandle`. Returns `None` when nothing can scroll.
+    fn scrollbar(
+        &self,
+        kind: ScrollKind,
+        handle: ScrollHandle,
+        viewport_h: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let max_mag = f32::from(handle.max_offset().y);
+        if max_mag <= 0.5 || viewport_h <= 0.0 {
+            return None;
+        }
+        let total = viewport_h + max_mag;
+        let thumb_h = (viewport_h * viewport_h / total).clamp(24.0, viewport_h);
+        let frac = (-f32::from(handle.offset().y) / max_mag).clamp(0.0, 1.0);
+        let thumb_top = (viewport_h - thumb_h) * frac;
+        let thumb_id: &'static str = match kind {
+            ScrollKind::Main => "main-scrollbar-thumb",
+            ScrollKind::Result => "result-scrollbar-thumb",
+            ScrollKind::Log => "log-scrollbar-thumb",
+        };
+        let drag_handle = handle.clone();
+        let thumb = div()
+            .id(thumb_id)
+            .mt(px(thumb_top))
+            .h(px(thumb_h))
+            .w_full()
+            .rounded(px(5.))
+            .bg(col(MUTED))
+            .opacity(0.45)
+            .cursor_pointer()
+            .hover(|style| style.opacity(0.8))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _window, _cx| {
+                    this.scroll_drag = Some((
+                        kind,
+                        ev.position.y,
+                        -drag_handle.offset().y,
+                        viewport_h,
+                        f32::from(drag_handle.max_offset().y),
+                    ));
+                }),
+            );
+        Some(
+            div()
+                .absolute()
+                .right(px(4.))
+                .top(px(0.))
+                .h(px(viewport_h))
+                .w(px(10.))
+                .rounded(px(5.))
+                .bg(col(BORDER))
+                .opacity(0.5)
+                .child(thumb),
+        )
+    }
+
+    /// While a scrollbar thumb is dragged, map the mouse's vertical
+    /// travel onto the scrollable range (track px -> scroll px).
+    fn apply_scroll_drag(&mut self, y: Pixels) {
+        let Some((kind, start_y, start_mag, track_h, max_mag)) = self.scroll_drag else {
+            return;
+        };
+        let scale = if track_h > 0.0 {
+            max_mag / track_h
+        } else {
+            0.0
+        };
+        let mag = (f32::from(start_mag) + f32::from(y - start_y) * scale).clamp(0.0, max_mag);
+        let handle = match kind {
+            ScrollKind::Main => &self.main_scroll,
+            ScrollKind::Result => &self.result_scroll,
+            ScrollKind::Log => &self.log_scroll,
+        };
+        handle.set_offset(point(px(0.), px(-mag)));
+    }
+
+    /// Client-drawn titlebar (Linux `WindowDecorations::Client`):
+    /// the draggable bar with the window controls. Named "titlebar"
+    /// in UI lore — the strip holding the title plus minimize /
+    /// maximize / close buttons. Dragging it moves the window
+    /// (`start_window_move`); double-click toggles maximize.
+    fn titlebar_section(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let mut bar = div()
+            .id("titlebar")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .w_full()
+            .h(px(38.))
+            .px(px(12.))
+            .bg(col(TITLEBAR))
+            .border_b_1()
+            .border_color(col(BORDER))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_this, ev: &MouseDownEvent, window, _cx| {
+                    if ev.click_count == 2 {
+                        window.zoom_window();
+                    } else {
+                        window.start_window_move();
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(14.))
+                    .child("Cohere Transcribe"),
+            )
+            .child(div().flex_1());
+        // Window-control buttons are ours to draw under client
+        // decorations (Linux); macOS/Windows draw system captions.
+        #[cfg(target_os = "linux")]
+        {
+            let min_btn = div()
+                .id("window-minimize")
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(32.))
+                .h(px(24.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|style| style.bg(col(CARD_HOVER)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_this, _ev, _window, cx| cx.stop_propagation()),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|_this, _ev, window, _cx| window.minimize_window()),
+                )
+                .child("\u{2013}");
+            let max_btn = div()
+                .id("window-maximize")
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(32.))
+                .h(px(24.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|style| style.bg(col(CARD_HOVER)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_this, _ev, _window, cx| cx.stop_propagation()),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|_this, _ev, window, _cx| window.zoom_window()),
+                )
+                .child("\u{25A1}");
+            let close_btn = div()
+                .id("window-close")
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(32.))
+                .h(px(24.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|style| style.bg(col(ERROR_TEXT)).text_color(col(CARD)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_this, _ev, _window, cx| cx.stop_propagation()),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|_this, _ev, _window, cx| cx.quit()),
+                )
+                .child("\u{00D7}");
+            bar = bar.child(min_btn).child(max_btn).child(close_btn);
+        }
+        bar
+    }
+
+    fn result_section(&self, cx: &mut Context<Self>) -> Div {
+        let (source_text, transcript_text) = match &self.completed {
+            Some(done) => (
+                format!("Transcribed from {}", done.source.display()),
+                done.transcript.text.clone(),
+            ),
+            None => (String::new(), String::new()),
+        };
+        let mut copy = button_div("copy-text", "Copy text", true, false);
+        copy = copy.on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _ev, _window, cx| {
+                this.copy_transcript(cx);
+                cx.notify();
+            }),
+        );
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.))
+            .w_full()
+            .child(copy)
+            .child(div().child("Save as:"));
+        let can_save = !self.is_running() && self.completed.is_some();
+        for ext in ["txt", "srt", "vtt"] {
+            let id = match ext {
+                "txt" => "save-txt",
+                "srt" => "save-srt",
+                _ => "save-vtt",
+            };
+            let mut button = button_div(id, self.save_label(ext), can_save, false);
+            if can_save {
+                button = button.on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _ev, _window, cx| {
+                        this.save_completed(ext);
+                        cx.notify();
+                    }),
+                );
+            }
+            row = row.child(button);
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .w_full()
+            .child(step_title("Your transcript is ready"))
+            .child(
+                card_div(CARD, AMBER, true)
+                    .child(div().text_color(col(MUTED)).child(source_text))
+                    .child({
+                        let bar = self.scrollbar(
+                            ScrollKind::Result,
+                            self.result_scroll.clone(),
+                            160.0,
+                            cx,
+                        );
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(160.))
+                            .child(
+                                div()
+                                    .id("transcript-scroll")
+                                    .h_full()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.result_scroll)
+                                    .w_full()
+                                    // Logical order; shaping is display-only in
+                                    // gpui (cosmic-text), saved text is untouched.
+                                    .child(div().child(transcript_text)),
+                            )
+                            .when_some(bar, |this, bar| this.child(bar))
+                    })
+                    .child(row),
+            )
+    }
+
+    fn details_section(&self, cx: &mut Context<Self>) -> Div {
+        let mut header = div()
+            .id("details-toggle")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .child(div().child(if self.details_open { "▾" } else { "▸" }))
+            .child(div().child("Details and activity log"));
+        header = header.on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _ev, _window, cx| {
+                this.details_open = !this.details_open;
+                cx.notify();
+            }),
+        );
+        let mut section = div().flex().flex_col().gap(px(6.)).w_full().child(header);
+        if self.details_open {
+            section = section.child(
+                div()
+                    .text_color(col(MUTED))
+                    .child("Download progress and technical messages appear here."),
+            );
+            if !self.logs.is_empty() {
+                let mut lines = div().flex().flex_col().w_full();
+                for line in &self.logs {
+                    lines = lines.child(div().child(line.clone()));
+                }
+                let bar = self.scrollbar(ScrollKind::Log, self.log_scroll.clone(), 100.0, cx);
+                section = section.child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(px(100.))
+                        .child(
+                            div()
+                                .id("log-scroll")
+                                .h_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.log_scroll)
+                                .w_full()
+                                .child(lines),
+                        )
+                        .when_some(bar, |this, bar| this.child(bar)),
+                );
+            }
+        }
+        section
+    }
+}
+
+impl Drop for TranscribeView {
+    fn drop(&mut self) {
+        // Belt-and-braces with `on_app_quit` (see constructor): cancel
+        // in-flight work instead of orphaning child processes, then
+        // ask the worker to stop (its own `Drop` does the same).
+        self.cancel_job();
+        self.cancel_download();
+        self.worker.shutdown();
+    }
+}
+
+impl Render for TranscribeView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Once-only scroll to the result (egui scrolled the card to
+        // centre); stick the log panel to its bottom while open, as
+        // egui's `stick_to_bottom(true)` did.
+        if self.result_just_shown {
+            self.result_just_shown = false;
+            self.main_scroll.scroll_to_bottom();
+        }
+        if self.details_open {
+            self.log_scroll.scroll_to_bottom();
+        }
+
+        self.main_max_seen = f32::from(self.main_scroll.max_offset().y);
+        self.result_max_seen = f32::from(self.result_scroll.max_offset().y);
+        self.log_max_seen = f32::from(self.log_scroll.max_offset().y);
+        let titlebar = self.titlebar_section(cx);
+        let header = self.header_section();
+        let step1 = self.step1_section(cx);
+        let options = self.options_section(cx);
+        let step2 = self.step2_section(cx);
+        let result = if self.completed.is_some() {
+            Some(self.result_section(cx))
+        } else {
+            None
+        };
+        let details = self.details_section(cx);
+
+        // Main scrollbar geometry: the scroll viewport is the window
+        // height minus the 38px titlebar.
+        let main_viewport_h = (f32::from(window.viewport_size().height) - 38.0).max(80.0);
+        let main_bar = self.scrollbar(
+            ScrollKind::Main,
+            self.main_scroll.clone(),
+            main_viewport_h,
+            cx,
+        );
+
+        // The whole page scrolls as one: at the minimum window height
+        // every step stays reachable (Spec 3 fix batch).
+        div()
+            .id("app-root")
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(col(CREAM))
+            .font(base_font())
+            .text_size(px(15.))
+            .text_color(col(INK))
+            // Drag-and-drop a media file anywhere onto the window.
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
+                if let Some(first) = paths.paths().first() {
+                    let text = first.to_string_lossy().into_owned();
+                    this.apply_path_text(text, cx);
+                }
+            }))
+            // Scrollbar-thumb dragging (move/up bubble up to the root).
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _window, cx| {
+                if this.scroll_drag.is_some() {
+                    this.apply_scroll_drag(ev.position.y);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev: &MouseUpEvent, _window, cx| {
+                    if this.scroll_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(titlebar)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .child(
+                        div()
+                            .id("main-scroll")
+                            .overflow_y_scroll()
+                            .track_scroll(&self.main_scroll)
+                            .size_full()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(16.))
+                                    .p(px(18.))
+                                    .w_full()
+                                    .child(header)
+                                    .child(step1)
+                                    .child(options)
+                                    .child(step2)
+                                    .when_some(result, |this, result| this.child(result))
+                                    .child(details),
+                            ),
+                    )
+                    .when_some(main_bar, |this, bar| this.child(bar)),
+            )
     }
 }
 
@@ -756,542 +1868,136 @@ fn model_cost_text(size: ModelSize) -> String {
     format!("{gb:.1} GB download · {ram}")
 }
 
-impl eframe::App for App {
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // Window closing (Spec 2 AC3): cancel in-flight work instead of
-        // orphaning child processes, then ask the worker to stop.
-        self.cancel_job();
-        if let Some(c) = &self.dl_cancel {
-            c.cancel();
-        }
-        self.worker.shutdown();
-    }
-
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Drag-and-drop a media file anywhere onto the window.
-        let dropped: Vec<PathBuf> = ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .filter_map(|f| f.path.clone())
-                .collect()
-        });
-        if let Some(first) = dropped.into_iter().next() {
-            self.path_text = first.to_string_lossy().to_string();
-        }
-        // While a file hovers over the window, warm the background so
-        // the drop target reads clearly (Spec 3 motion/a11y phase).
-        let hovering_file = ctx.input(|i| !i.raw.hovered_files.is_empty());
-
-        self.drain_worker();
-        self.drain_downloads();
-        if self.is_busy() || self.ready_pending() {
-            ctx.request_repaint_after(Duration::from_millis(100));
-        }
-
-        let panel_fill = if hovering_file { CARD_HOVER } else { CREAM };
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(panel_fill))
-            .show(ctx, |ui| {
-                let busy = self.is_busy();
-                // The whole page scrolls as one: at the minimum window
-                // height every step stays reachable (Spec 3 fix batch).
-                egui::ScrollArea::vertical()
-                    .id_salt("main")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        // --- Header: say what this is in one friendly sentence ---
-                        ui.label(
-                            egui::RichText::new("Turn a recording into text")
-                                .text_style(egui::TextStyle::Heading)
-                                .color(INK),
-                        );
-                        ui.colored_label(
-                            MUTED,
-                            "Works entirely on your computer — nothing is uploaded.",
-                        );
-                        if self.mock_mode {
-                            ui.colored_label(
-                                AMBER_DARK,
-                                "Mock mode is on (COHERE_TRANSCRIBE_MOCK=1): results are fake, \
-                     no real transcription happens.",
-                            );
-                        }
-                        ui.add_space(16.0);
-
-                        // --- Step 1: choose the file (hero) ---
-                        ui.label(step_title("1 · Choose a file"));
-                        ui.add_space(6.0);
-                        card_frame().show(ui, |ui| {
-                            ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
-                            match self.selected_media() {
-                                Some(path) => {
-                                    let name = path
-                                        .file_name()
-                                        .map(|n| n.to_string_lossy().into_owned())
-                                        .unwrap_or_else(|| path.display().to_string());
-                                    ui.horizontal(|ui| {
-                                        ui.vertical(|ui| {
-                                            ui.label(
-                                                egui::RichText::new(name).size(18.0).color(INK),
-                                            );
-                                            ui.colored_label(MUTED, path.display().to_string());
-                                        });
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if ui
-                                                    .add_enabled(
-                                                        !busy,
-                                                        egui::Button::new("Change…"),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    self.browse_for_file();
-                                                }
-                                            },
-                                        );
-                                    });
-                                }
-                                None => {
-                                    ui.vertical_centered(|ui| {
-                                        ui.add_space(10.0);
-                                        ui.label(
-                                            egui::RichText::new("Drop a video or audio file here")
-                                                .size(18.0)
-                                                .color(INK),
-                                        );
-                                        ui.add_space(2.0);
-                                        ui.colored_label(MUTED, "or");
-                                        ui.add_space(6.0);
-                                        if ui
-                                            .add_enabled(!busy, egui::Button::new("Choose a file…"))
-                                            .clicked()
-                                        {
-                                            self.browse_for_file();
-                                        }
-                                        ui.add_space(10.0);
-                                    });
-                                }
-                            }
-                            ui.add_space(10.0);
-                            ui.colored_label(MUTED, "Or type or paste a path:");
-                            ui.add_enabled(
-                                !busy,
-                                egui::TextEdit::singleline(&mut self.path_text)
-                                    .desired_width(f32::INFINITY)
-                                    .hint_text("e.g. /path/to/recording.mp4"),
-                            );
-                        });
-                        ui.add_space(16.0);
-
-                        // --- Options: progressive disclosure; defaults fit most ---
-                        egui::CollapsingHeader::new(step_title("Options"))
-                            .id_salt("options")
-                            .default_open(false)
-                            .show(ui, |ui| {
-                                card_frame().show(ui, |ui| {
-                                    ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
-                                    ui.add_enabled_ui(!busy, |ui| {
-                                        let mut model_changed = false;
-                                        ui.horizontal(|ui| {
-                                            ui.allocate_ui(egui::vec2(118.0, 24.0), |ui| {
-                                                ui.label("Model");
-                                            });
-                                            egui::ComboBox::from_id_salt("model")
-                                                .selected_text(self.model.label())
-                                                .show_ui(ui, |ui| {
-                                                    model_changed |= ui
-                                                        .selectable_value(
-                                                            &mut self.model,
-                                                            ModelSize::Nano,
-                                                            ModelSize::Nano.label(),
-                                                        )
-                                                        .changed();
-                                                    model_changed |= ui
-                                                        .selectable_value(
-                                                            &mut self.model,
-                                                            ModelSize::Full,
-                                                            ModelSize::Full.label(),
-                                                        )
-                                                        .changed();
-                                                });
-                                        });
-                                        if model_changed {
-                                            self.refresh_ready();
-                                        }
-
-                                        ui.horizontal(|ui| {
-                                            ui.allocate_ui(egui::vec2(118.0, 24.0), |ui| {
-                                                ui.label("Language");
-                                            });
-                                            egui::ComboBox::from_id_salt("language")
-                                                .selected_text(if self.lang_code == "auto" {
-                                                    "Auto-detect".to_string()
-                                                } else {
-                                                    self.lang_code.clone()
-                                                })
-                                                .show_ui(ui, |ui| {
-                                                    ui.selectable_value(
-                                                        &mut self.lang_code,
-                                                        "auto".to_string(),
-                                                        "Auto-detect",
-                                                    );
-                                                    for code in Language::SUPPORTED {
-                                                        ui.selectable_value(
-                                                            &mut self.lang_code,
-                                                            code.to_string(),
-                                                            code,
-                                                        );
-                                                    }
-                                                });
-                                        });
-
-                                        ui.horizontal(|ui| {
-                                            ui.allocate_ui(egui::vec2(118.0, 24.0), |ui| {
-                                                ui.label("Transcript style");
-                                            });
-                                            egui::ComboBox::from_id_salt("mode")
-                                                .selected_text(match self.mode {
-                                                    TranscriptMode::Verbatim => {
-                                                        "Verbatim (exact words)"
-                                                    }
-                                                    TranscriptMode::Clean => {
-                                                        "Clean (tidier sentences)"
-                                                    }
-                                                })
-                                                .show_ui(ui, |ui| {
-                                                    ui.selectable_value(
-                                                        &mut self.mode,
-                                                        TranscriptMode::Verbatim,
-                                                        "Verbatim (exact words)",
-                                                    );
-                                                    ui.selectable_value(
-                                                        &mut self.mode,
-                                                        TranscriptMode::Clean,
-                                                        "Clean (tidier sentences)",
-                                                    );
-                                                });
-                                        });
-                                    });
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.add_enabled_ui(!busy, |ui| {
-                                            let wt_enabled = self.capabilities.word_timestamps;
-                                            let wt = ui.add_enabled(
-                                                wt_enabled,
-                                                egui::Checkbox::new(
-                                                    &mut self.word_timestamps,
-                                                    "Include word timestamps (for subtitles)",
-                                                ),
-                                            );
-                                            if !wt_enabled {
-                                                wt.on_hover_text(
-                                                    "This backend does not report word timestamps; \
-                                                     subtitle files fall back to plain-text cues.",
-                                                );
-                                            }
-                                        });
-                                        ui.colored_label(
-                                            MUTED,
-                                            format!(
-                                                "{} model · {}",
-                                                self.model.dir_name(),
-                                                model_cost_text(self.model)
-                                            ),
-                                        );
-                                    });
-                                });
-                            });
-                        ui.add_space(16.0);
-
-                        // --- Step 2: transcribe ---
-                        ui.label(step_title("2 · Transcribe to text"));
-                        ui.add_space(6.0);
-                        card_frame().show(ui, |ui| {
-                            ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
-                            if self.ready_pending() {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label("Checking that everything is ready…");
-                                });
-                            } else if let Some((_, Err(e))) = &self.ready {
-                                ui.colored_label(
-                                    ERROR_TEXT,
-                                    format!(
-                                        "Not ready yet: {e}. Downloaded files live in {}",
-                                        self.store.cache_root().display()
-                                    ),
-                                );
-                                // Repair is also offered for a corrupt installed
-                                // binary that fails its probe (Spec 2 AC4).
-                                let downloadable = repairable_by_download(e);
-                                if downloadable && !self.mock_mode {
-                                    ui.add_space(6.0);
-                                    ui.horizontal(|ui| {
-                                        if ui
-                                            .add_enabled(
-                                                !busy,
-                                                egui::Button::new(format!(
-                                                    "Download the missing pieces ({} model, {})",
-                                                    self.model.dir_name(),
-                                                    model_cost_text(self.model)
-                                                )),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.start_download();
-                                        }
-                                        if self.is_downloading()
-                                            && ui.button("Cancel download").clicked()
-                                        {
-                                            if let Some(c) = &self.dl_cancel {
-                                                c.cancel();
-                                            }
-                                        }
-                                    });
-                                }
-                            } else if self.ready_ok() {
-                                ui.colored_label(MUTED, "Ready to transcribe.");
-                            }
-                            // Exactly one banner at a time: error wins.
-                            if let Some(err) = &self.error {
-                                ui.colored_label(ERROR_TEXT, err);
-                            } else if let Some(note) = &self.notice {
-                                ui.colored_label(OK_TEXT, note);
-                            }
-
-                            ui.add_space(8.0);
-                            if self.is_downloading() {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label("Downloading… progress shows in Details below.");
-                                    if ui.button("Cancel download").clicked() {
-                                        if let Some(c) = &self.dl_cancel {
-                                            c.cancel();
-                                        }
-                                    }
-                                });
-                            } else if let RunState::Running { stage, .. } = &self.state {
-                                let label = stage.as_ref().map(stage_label).unwrap_or_default();
-                                let elapsed = self
-                                    .job_started
-                                    .map(|t| t.elapsed())
-                                    .unwrap_or_default();
-                                // Spec 11: the same expected-total model
-                                // drives both the bar and the remaining
-                                // label, so they can never contradict.
-                                let expected = match (self.current_duration, self.job_model) {
-                                    (Some(d), Some(m)) => Some(expected_total_seconds(d, m)),
-                                    _ => None,
-                                };
-                                // Stage-mapped progress (Spec 9): moves
-                                // honestly, never fakes a precise percent.
-                                ui.add(
-                                    egui::ProgressBar::new(progress_fraction(
-                                        stage.as_ref(),
-                                        elapsed,
-                                        expected,
-                                    ))
-                                    .animate(true)
-                                    .desired_height(12.0)
-                                    .desired_width(ui.available_width()),
-                                );
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label(format!("{label} ({})", format_elapsed(elapsed)));
-                                    if let Some(remaining) =
-                                        format_remaining(elapsed, expected)
-                                    {
-                                        ui.colored_label(MUTED, remaining);
-                                    }
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui.button("Cancel").clicked() {
-                                                self.cancel_job();
-                                            }
-                                        },
-                                    );
-                                });
-                            } else {
-                                let can_start =
-                                    !busy && self.ready_ok() && self.selected_media().is_some();
-                                let button = if can_start {
-                                    egui::Button::new(
-                                        egui::RichText::new("Transcribe to text")
-                                            .color(egui::Color32::WHITE),
-                                    )
-                                    .fill(AMBER)
-                                    .min_size(egui::vec2(ui.available_width(), 44.0))
-                                } else {
-                                    egui::Button::new("Transcribe to text")
-                                        .min_size(egui::vec2(ui.available_width(), 44.0))
-                                };
-                                let resp = ui.add_enabled(can_start, button);
-                                if resp.clicked() {
-                                    self.start_job();
-                                }
-                                if !can_start {
-                                    resp.on_hover_text(self.disabled_reason());
-                                }
-                            }
-                        });
-
-                        // --- Live transcript (Spec 9: while running only) ---
-                        if self.is_running() {
-                            ui.add_space(16.0);
-                            ui.label(step_title("Live transcript"));
-                            ui.add_space(6.0);
-                            live_card_frame().show(ui, |ui| {
-                                ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
-                                egui::ScrollArea::vertical()
-                                    .id_salt("live_transcript")
-                                    .max_height(140.0)
-                                    .stick_to_bottom(true)
-                                    .show(ui, |ui| {
-                                        if self.live_transcript.is_empty() {
-                                            ui.colored_label(
-                                                MUTED,
-                                                "Waiting for transcript text… \
-                                                 (the model may only hand over the text at the end)",
-                                            );
-                                        } else {
-                                            // Display-only shaping (Spec 10):
-                                            // Arabic joined + visual order.
-                                            ui.add(
-                                                egui::Label::new(shape_for_display(
-                                                    &self.live_transcript,
-                                                ))
-                                                .selectable(true),
-                                            );
-                                        }
-                                    });
-                            });
-                        }
-
-                        // --- Result card (only once there is something to show) ---
-                        if self.completed.is_some() {
-                            ui.add_space(16.0);
-                            ui.label(step_title("Your transcript is ready"));
-                            ui.add_space(6.0);
-                            let result_resp = result_card_frame().show(ui, |ui| {
-                                if let Some(done) = &self.completed {
-                                    ui.colored_label(
-                                        MUTED,
-                                        format!("Transcribed from {}", done.source.display()),
-                                    );
-                                }
-                                egui::ScrollArea::vertical()
-                                    .id_salt("transcript")
-                                    .max_height(160.0)
-                                    .show(ui, |ui| {
-                                        if let Some(done) = &self.completed {
-                                            // Honestly read-only: selectable text, no fake editor.
-                                            // Shaping is display-only; the saved
-                                            // transcript stays in logical order.
-                                            ui.add(
-                                                egui::Label::new(shape_for_display(
-                                                    &done.transcript.text,
-                                                ))
-                                                .selectable(true),
-                                            );
-                                        }
-                                    });
-                                ui.add_space(10.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    if ui.button("Copy text").clicked() {
-                                        let text = self
-                                            .completed
-                                            .as_ref()
-                                            .map(|c| c.transcript.text.clone())
-                                            .unwrap_or_default();
-                                        ui.ctx().copy_text(text);
-                                        self.notice =
-                                            Some("Transcript copied to clipboard.".to_string());
-                                        self.error = None;
-                                    }
-                                    ui.label("Save as:");
-                                    let can_save = !self.is_running() && self.completed.is_some();
-                                    for ext in ["txt", "srt", "vtt"] {
-                                        if ui
-                                            .add_enabled(
-                                                can_save,
-                                                egui::Button::new(self.save_label(ext)),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.save_completed(ext);
-                                        }
-                                    }
-                                });
-                            });
-                            if self.result_just_shown {
-                                result_resp.response.scroll_to_me(Some(egui::Align::Center));
-                                self.result_just_shown = false;
-                            }
-                        }
-
-                        // --- Details: the activity log, tucked away by default ---
-                        ui.add_space(16.0);
-                        egui::CollapsingHeader::new("Details and activity log")
-                            .default_open(false)
-                            .show(ui, |ui| {
-                                ui.colored_label(
-                                    MUTED,
-                                    "Download progress and technical messages appear here.",
-                                );
-                                egui::ScrollArea::vertical()
-                                    .id_salt("log")
-                                    .max_height(100.0)
-                                    .stick_to_bottom(true)
-                                    .show(ui, |ui| {
-                                        for line in &self.logs {
-                                            ui.label(line);
-                                        }
-                                    });
-                            });
-                    });
-            });
+/// Why the Transcribe button is unavailable (free-function form so the
+/// pinned strings can be tested without a window/context).
+fn disabled_reason_for(busy: bool, ready_ok: bool) -> &'static str {
+    if busy {
+        "Please wait for the current task to finish."
+    } else if !ready_ok {
+        "Fix the problem shown above to enable transcription."
+    } else {
+        "Choose a file in Step 1 first."
     }
 }
+
+// ---------------------------------------------------------------------------
+// Small gpui building blocks (egui's frames/buttons, ported).
+// ---------------------------------------------------------------------------
 
 /// A white card with a soft sand border — the building block for the
-/// three guided steps and the result area (Spec 3/11).
-fn card_frame() -> egui::Frame {
-    tinted_card_frame(CARD, BORDER, 1.0)
-}
-
-/// Card with an explicit fill/stroke, so the live and result panels can
-/// be told apart from the plain step cards at a glance (Spec 11):
-/// live streams on a warm tint, a finished result gets an amber edge.
-fn tinted_card_frame(fill: egui::Color32, stroke: egui::Color32, stroke_width: f32) -> egui::Frame {
-    egui::Frame::group(&egui::Style::default())
-        .fill(fill)
-        .stroke(egui::Stroke::new(stroke_width, stroke))
-        .rounding(egui::Rounding::same(12.0))
-        .inner_margin(egui::Margin::same(14.0))
-}
-
-/// In-progress live transcript: warm hover tint + amber border.
-fn live_card_frame() -> egui::Frame {
-    tinted_card_frame(CARD_HOVER, AMBER, 1.0)
-}
-
-/// Finished result: white card, stronger amber border = "done".
-fn result_card_frame() -> egui::Frame {
-    tinted_card_frame(CARD, AMBER, 1.5)
+/// three guided steps and the result area (Spec 3/11). `strong` selects
+/// the 2px border gpui exposes for the result card's amber edge
+/// (egui drew 1.5px; gpui's helpers are integer widths).
+fn card_div(fill_c: [u8; 3], border_c: [u8; 3], strong: bool) -> Div {
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .w_full()
+        .bg(col(fill_c))
+        .border_color(col(border_c))
+        .rounded(px(12.))
+        .p(px(14.));
+    card = if strong {
+        card.border_2()
+    } else {
+        card.border_1()
+    };
+    card
 }
 
 /// A step heading ("Step 1 · …") in the body ink.
-fn step_title(text: &str) -> egui::RichText {
-    egui::RichText::new(text).size(16.0).color(INK)
+fn step_title(text: &str) -> Div {
+    div()
+        .text_size(px(16.))
+        .text_color(col(INK))
+        .child(text.to_string())
 }
 
-impl Default for App {
-    fn default() -> Self {
-        Self::new()
+/// One dropdown option row (selected rows get a bullet + medium weight).
+fn option_row(id: impl Into<SharedString>, label: &str, selected: bool) -> Stateful<Div> {
+    let mut row = div()
+        .id(id.into())
+        .flex()
+        .flex_row()
+        .items_center()
+        .w_full()
+        .px(px(10.))
+        .py(px(7.))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .hover(|s| s.bg(col(CARD_HOVER)))
+        .child(if selected {
+            format!("\u{2713} {label}")
+        } else {
+            format!("  {label}")
+        });
+    if selected {
+        row = row.bg(col(AMBER_TINT)).font_weight(FontWeight::MEDIUM);
     }
+    row
+}
+
+/// A Spec 3 button: white card, sand border, amber on hover; the
+/// primary (Transcribe) button is amber with white medium text while
+/// enabled, and falls back to the plain disabled look when it is not
+/// (matching the egui button's enabled/disabled fills).
+fn button_div(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    primary: bool,
+) -> Stateful<Div> {
+    let (bg_c, fg_c, border_c, hover_c) = match (primary, enabled) {
+        (true, true) => (AMBER, WHITE, AMBER, AMBER_DARK),
+        (true, false) => (CARD, MUTED, BORDER, CARD),
+        (false, true) => (CARD, INK, BORDER, CARD_HOVER),
+        (false, false) => (CARD, MUTED, BORDER, CARD),
+    };
+    let mut button = div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .px(px(16.))
+        .py(px(9.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(col(border_c))
+        .bg(col(bg_c))
+        .text_color(col(fg_c))
+        .when(primary, |this| this.font_weight(FontWeight::MEDIUM))
+        .child(label.into());
+    if enabled {
+        button = button.cursor_pointer().hover(move |s| s.bg(col(hover_c)));
+    }
+    button
+}
+
+/// Tiny tooltip view (gpui tooltips render an `AnyView`; the egui app
+/// used `on_hover_text` for the disabled-reason and word-timestamp
+/// hints, which this preserves).
+struct TooltipView(SharedString);
+
+impl Render for TooltipView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(col(AMBER_DARK))
+            .text_color(col(WHITE))
+            .text_size(px(12.))
+            .child(self.0.clone())
+    }
+}
+
+fn with_hint(element: Stateful<Div>, hint: &'static str) -> Stateful<Div> {
+    element.tooltip(move |_window, cx| {
+        let hint = hint.to_string();
+        cx.new(|_| TooltipView(hint.into())).into()
+    })
 }
 
 #[cfg(test)]
@@ -1397,33 +2103,20 @@ mod tests {
     fn disabled_reason_is_specific() {
         // Reason strings are user-facing; pin them so they don't regress to
         // a misleading "download" hint for non-download problems.
-        let mut app = App::new();
         // Ready + no file selected -> ask to choose a file.
-        app.ready = Some((ModelSize::Nano, Ok(())));
-        app.path_text.clear();
-        assert_eq!(app.disabled_reason(), "Choose a file in Step 1 first.");
+        assert_eq!(
+            disabled_reason_for(false, true),
+            "Choose a file in Step 1 first."
+        );
 
         // Not ready -> point at the problem above (not "download").
-        app.ready = Some((
-            ModelSize::Nano,
-            Err(TranscribeError::ToolBroken {
-                tool: "ffmpeg".into(),
-                reason: "x".into(),
-            }),
-        ));
-        assert!(app
-            .disabled_reason()
-            .contains("Fix the problem shown above"));
-        assert!(!app.disabled_reason().to_lowercase().contains("download"));
+        let reason = disabled_reason_for(false, false);
+        assert!(reason.contains("Fix the problem shown above"));
+        assert!(!reason.to_lowercase().contains("download"));
 
-        // Busy.
-        app.ready = Some((ModelSize::Nano, Ok(())));
-        app.path_text = "/tmp/a.mp3".into();
-        app.state = RunState::Running {
-            cancel: CancelToken::new(),
-            stage: None,
-        };
-        assert!(app.disabled_reason().contains("wait"));
+        // Busy wins over everything.
+        assert!(disabled_reason_for(true, true).contains("wait"));
+        assert!(disabled_reason_for(true, false).contains("wait"));
     }
 
     #[test]
@@ -1454,7 +2147,7 @@ mod tests {
     #[test]
     fn primary_button_text_passes_aa() {
         for bg in [AMBER, AMBER_DARK] {
-            let ratio = contrast_ratio(egui::Color32::WHITE, bg);
+            let ratio = contrast_ratio(WHITE, bg);
             assert!(ratio >= 4.5, "white on {bg:?}: contrast {ratio:.2} < 4.5");
         }
     }
@@ -1474,34 +2167,77 @@ mod tests {
 
     #[test]
     fn font_definitions_include_readex_and_plex_arabic() {
-        // Spec 10 AC1: embedded faces registered, Proportional leads with
-        // Readex, named heading/button families carry Plex Arabic fallback.
-        let fonts = build_font_definitions();
-        for name in ["readex", "readex-medium", "readex-bold", "plex-arabic"] {
-            assert!(fonts.font_data.contains_key(name), "missing font {name}");
+        // Spec 10 AC1 / Spec 12: embedded faces registered in `main`,
+        // Readex Pro leads with IBM Plex Sans Arabic as fallback.
+        assert_eq!(FONT_FAMILY, "Readex Pro");
+        assert_eq!(FONT_FALLBACK_FAMILY, "IBM Plex Sans Arabic");
+        assert_eq!(FONT_FILES.len(), 4);
+        for (i, bytes) in FONT_FILES.iter().enumerate() {
+            assert!(!bytes.is_empty(), "embedded font {i} is empty");
         }
-        let proportional = fonts
-            .families
-            .get(&egui::FontFamily::Proportional)
-            .expect("proportional family");
-        assert_eq!(proportional.first().map(String::as_str), Some("readex"));
-        assert!(proportional.contains(&"plex-arabic".to_owned()));
-        // Bundled egui defaults remain as last-resort fallback.
-        assert!(proportional.contains(&"Ubuntu-Light".to_owned()));
+        let font = base_font();
+        assert_eq!(&*font.family, FONT_FAMILY);
+    }
+}
 
-        let monospace = fonts
-            .families
-            .get(&egui::FontFamily::Monospace)
-            .expect("monospace family");
-        assert_eq!(monospace.first().map(String::as_str), Some("plex-arabic"));
+// ---------------------------------------------------------------------------
+// Headless gpui UI tests (Spec 12 bugfix batch): gpui ships a
+// deterministic test platform — `#[gpui::test]` + `TestAppContext`
+// render the real view into a headless window, run the real 50ms
+// poll loop on a virtual clock, and drive the real worker thread
+// (mock backend via env). This is the agent-friendly way to test
+// the UI without a display: `cargo test` exercises typing-state,
+// readiness, job start, and completion end to end. Pixel-level
+// checks still use the Xvfb click-through (see GPUI.md).
+// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod gpui_ui_tests {
+    use super::*;
 
-        for family in ["readex-bold", "readex-medium"] {
-            let faces = fonts
-                .families
-                .get(&egui::FontFamily::Name(family.into()))
-                .unwrap_or_else(|| panic!("missing family {family}"));
-            assert_eq!(faces.first().map(String::as_str), Some(family));
-            assert!(faces.contains(&"plex-arabic".to_owned()), "{family}");
+    #[gpui::test]
+    fn mock_transcription_completes_in_headless_window(cx: &mut gpui::TestAppContext) {
+        // The view factory reads the mock env at construction.
+        std::env::set_var("COHERE_TRANSCRIBE_MOCK", "1");
+        std::env::set_var("COHERE_TRANSCRIBE_MOCK_TEXT", "hello gpui");
+
+        let (view, cx) = cx.add_window_view(|_window, cx| {
+            let input = cx.new(|cx| PathTextInput::new("e.g. /path/to/recording.mp4", cx));
+            TranscribeView::new(input, cx)
+        });
+
+        // Pump the virtual clock until the worker reports ready.
+        for _ in 0..100 {
+            if view.read_with(cx, |v, _| v.ready_ok()) {
+                break;
+            }
+            cx.dispatcher.advance_clock(Duration::from_millis(60));
+            cx.run_until_parked();
         }
+        assert!(view.read_with(cx, |v, _| v.ready_ok()), "mock readiness");
+
+        view.update(cx, |v, cx| {
+            v.apply_path_text("/tmp/gpui-test.mp3".to_string(), cx);
+        });
+        assert!(
+            view.read_with(cx, |v, _| v.selected_media().is_some()),
+            "typed path is the source"
+        );
+
+        view.update(cx, |v, _cx| v.start_job());
+        for _ in 0..300 {
+            if view.read_with(cx, |v, _| v.completed.is_some()) {
+                break;
+            }
+            cx.dispatcher.advance_clock(Duration::from_millis(60));
+            cx.run_until_parked();
+        }
+        let text = view.read_with(cx, |v, _| {
+            v.completed.as_ref().map(|c| c.transcript.text.clone())
+        });
+        assert_eq!(text.as_deref(), Some("hello gpui"));
+        assert!(
+            view.read_with(cx, |v, _| v.error.is_none()),
+            "mock run must not error"
+        );
     }
 }

@@ -37,11 +37,16 @@ pub fn parse_ffmpeg_duration(line: &str) -> Option<f64> {
 /// Expected total wall-clock seconds for a job (Spec 11): a fixed 2s
 /// overhead plus duration at a conservative throughput rate per model.
 pub fn expected_total_seconds(duration_secs: f64, model: ModelSize) -> f64 {
-    let rate = match model {
-        ModelSize::Nano => 15.0,
-        ModelSize::Full => 4.0,
+    // Deliberately pessimistic (user feedback: the first estimate
+    // ran out before the job finished). The overhead covers cold
+    // ffmpeg + model load + first inference; speech transcribes far
+    // slower than the tone clips Spec 11 measured, so the rates aim
+    // at a believable upper bound, not the typical case.
+    let (overhead, rate) = match model {
+        ModelSize::Nano => (10.0, 6.0),
+        ModelSize::Full => (20.0, 2.5),
     };
-    2.0 + duration_secs / rate
+    overhead + duration_secs / rate
 }
 
 /// Honest, coarse progress fraction (Spec 9/11): no backend here reports
@@ -144,10 +149,11 @@ mod tests {
 
     #[test]
     fn expected_total_seconds_uses_model_rates() {
-        // 2s overhead + duration/rate (Nano 15x, Full 4x, Spec 11).
-        assert!((expected_total_seconds(150.0, ModelSize::Nano) - 12.0).abs() < 0.001);
-        assert!((expected_total_seconds(8.0, ModelSize::Full) - 4.0).abs() < 0.001);
-        assert!((expected_total_seconds(0.0, ModelSize::Nano) - 2.0).abs() < 0.001);
+        // Pessimistic overhead + duration/rate (Nano 10s + 6x,
+        // Full 20s + 2.5x): the estimate must outlast the real run.
+        assert!((expected_total_seconds(150.0, ModelSize::Nano) - 35.0).abs() < 0.001);
+        assert!((expected_total_seconds(8.0, ModelSize::Full) - 23.2).abs() < 0.001);
+        assert!((expected_total_seconds(0.0, ModelSize::Nano) - 10.0).abs() < 0.001);
     }
 
     #[test]

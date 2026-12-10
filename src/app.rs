@@ -22,7 +22,7 @@ use gpui::{
     SharedString, Stateful, Subscription, Window,
 };
 
-use crate::settings::{settings_path, Settings, Theme};
+use crate::settings::{settings_path, Backend, Settings, Theme};
 use cohere_transcribe_desktop::cli::CliTranscriber;
 use cohere_transcribe_desktop::domain::{
     CancelToken, Capabilities, JobId, Language, MediaPreparer, ModelSize, Stage, TranscribeError,
@@ -36,6 +36,7 @@ use cohere_transcribe_desktop::progress::{
 };
 use cohere_transcribe_desktop::render::{render_srt, render_txt, render_vtt};
 use cohere_transcribe_desktop::runner::{JobSpec, WorkerDrain, WorkerEvent, WorkerHandle};
+use cohere_transcribe_desktop::server::{ServerTranscriber, SwitchingTranscriber};
 use cohere_transcribe_desktop::store::{model_spec, ModelStore};
 
 use crate::i18n::{fill, Strings, UiLang};
@@ -356,6 +357,9 @@ pub struct TranscribeView {
     word_timestamps: bool,
     /// Active appearance (Spec 20); mirrored into `DARK_MODE`.
     theme: Theme,
+    /// Backend selector shared with the worker's
+    /// `SwitchingTranscriber` (Spec 21): false = CLI, true = server.
+    use_server: std::sync::Arc<std::sync::atomic::AtomicBool>,
     capabilities: Capabilities,
 
     state: RunState,
@@ -458,6 +462,14 @@ impl TranscribeView {
         let mock_delay_ms: Option<u64> = std::env::var("COHERE_TRANSCRIBE_MOCK_DELAY_MS")
             .ok()
             .and_then(|v| v.parse().ok());
+        // Persisted settings load before the worker spawns so the
+        // backend selector (Spec 21) can be seeded into the factory.
+        let settings_file = settings_path();
+        let persisted = Settings::load(&settings_file);
+        let use_server = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            persisted.backend == Some(Backend::Server),
+        ));
+        let factory_use_server = use_server.clone();
         // The factory runs inside the worker thread (Spec 2 AC7): the
         // GUI never owns a backend instance.
         let factory_store = store.clone();
@@ -476,8 +488,10 @@ impl TranscribeView {
             } else {
                 let preparer: Arc<dyn MediaPreparer> =
                     Arc::new(FfmpegMediaPreparer::from_store(&factory_store));
+                let cli = CliTranscriber::new(factory_store.clone());
+                let server = ServerTranscriber::new(factory_store.clone());
                 let transcriber: Arc<dyn Transcriber> =
-                    Arc::new(CliTranscriber::new(factory_store.clone()));
+                    Arc::new(SwitchingTranscriber::new(cli, server, factory_use_server));
                 (preparer, transcriber)
             }
         });
@@ -497,10 +511,8 @@ impl TranscribeView {
             async move {}
         });
 
-        // Persisted settings (Spec 18): env UI language (when set)
-        // wins over the file; everything else loads or defaults.
-        let settings_file = settings_path();
-        let persisted = Settings::load(&settings_file);
+        // Persisted settings (Spec 18, loaded above): env UI language
+        // (when set) wins over the file; everything else loads/defaults.
         let lang_code = match &persisted.lang_code {
             Some(code) if code == "auto" || Language::SUPPORTED.contains(&code.as_str()) => {
                 code.clone()
@@ -525,6 +537,7 @@ impl TranscribeView {
             mode: persisted.mode.unwrap_or_default(),
             word_timestamps: persisted.word_timestamps.unwrap_or(false),
             theme: persisted.theme.unwrap_or_default(),
+            use_server,
             capabilities: Capabilities::default(),
             state: RunState::Idle,
             next_job_id: 0,
@@ -610,6 +623,13 @@ impl TranscribeView {
             mode: Some(self.mode),
             word_timestamps: Some(self.word_timestamps),
             theme: Some(self.theme),
+            backend: Some(
+                if self.use_server.load(std::sync::atomic::Ordering::Relaxed) {
+                    Backend::Server
+                } else {
+                    Backend::Cli
+                },
+            ),
         };
         settings.save(&self.settings_file);
     }
@@ -2179,6 +2199,33 @@ impl TranscribeView {
             theme_rows.push(row);
         }
 
+        // Backend rows (Spec 21): flip the shared selector the
+        // worker's SwitchingTranscriber reads per job.
+        let server_selected = self.use_server.load(std::sync::atomic::Ordering::Relaxed);
+        let mut backend_rows: Vec<Stateful<Div>> = Vec::new();
+        for (use_server, id, label) in [
+            (false, "settings-backend-cli", s.backend_cli),
+            (true, "settings-backend-server", s.backend_server),
+        ] {
+            let mut row = option_row(id, label, server_selected == use_server, rtl);
+            if !busy {
+                row = row.on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _ev, _window, cx| {
+                        this.use_server
+                            .store(use_server, std::sync::atomic::Ordering::Relaxed);
+                        this.persist_settings();
+                        this.settings_open = false;
+                        // Re-probe readiness through the new backend
+                        // (selecting Server warms its model server).
+                        this.refresh_ready();
+                        cx.notify();
+                    }),
+                );
+            }
+            backend_rows.push(row);
+        }
+
         div()
             .flex()
             .flex_col()
@@ -2221,6 +2268,9 @@ impl TranscribeView {
             .child(div().w_full().h(px(1.)).bg(col(tone_border())))
             .child(section_label(s.theme_label))
             .children(theme_rows)
+            .child(div().w_full().h(px(1.)).bg(col(tone_border())))
+            .child(section_label(s.backend_label))
+            .children(backend_rows)
     }
 
     /// Settings gear button (Spec 16, relocated into the main pane by

@@ -56,22 +56,22 @@ serves `POST /v1/audio/transcriptions` (multipart):
   remains the fully cancellable option.
 
 ## Acceptance criteria
-- [ ] AC1: Backend=Server transcribes a real fixture end-to-end
+- [x] AC1: Backend=Server transcribes a real fixture end-to-end
   (env-gated integration test `tests/real_server.rs`, same
   `REAL_*` pattern as `real_binary.rs`), including word timestamps
   and segments in the result.
-- [ ] AC2: Switching Backend in Settings applies to the next job
+- [x] AC2: Switching Backend in Settings applies to the next job
   without restart and persists across relaunch.
-- [ ] AC3: Server child is spawned once per model, reused across
+- [x] AC3: Server child is spawned once per model, reused across
   jobs, killed on model switch and on app exit (no orphan
   processes after quit).
-- [ ] AC4: Unsupported language / server errors surface as job
+- [x] AC4: Unsupported language / server errors surface as job
   errors with the server's message body (no panic, no hang beyond
   the request).
-- [ ] AC5: JSON parser tests (probe-shaped payload, unicode
+- [x] AC5: JSON parser tests (probe-shaped payload, unicode
   escapes, surrogate pairs, malformed input) + multipart builder
   test + switching-delegate routing test.
-- [ ] AC6: New Backend strings complete in EN/AR/TR.
+- [x] AC6: New Backend strings complete in EN/AR/TR.
 
 ## Out of scope
 - Diarization (server exposes none), streaming partials (server is

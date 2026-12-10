@@ -10,5 +10,6 @@ pub mod mock;
 pub mod progress;
 pub mod render;
 pub mod runner;
+pub mod server;
 pub mod store;
 pub mod textshape;

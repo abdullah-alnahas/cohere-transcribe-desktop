@@ -178,6 +178,23 @@ impl ModelStore {
         self.bin_dir().join(exe_name("transcribe"))
     }
 
+    /// Resolve the `transcribe-server` executable (Spec 21): same
+    /// order as `binary_path`, ships in the same pinned zip.
+    pub fn server_binary_path(&self) -> PathBuf {
+        if let Ok(override_path) = std::env::var("TRANSCRIBE_SERVER_BIN") {
+            if !override_path.is_empty() {
+                return PathBuf::from(override_path);
+            }
+        }
+        if let Some(exe_dir) = &self.exe_dir {
+            let beside = exe_dir.join(exe_name("transcribe-server"));
+            if beside.exists() {
+                return beside;
+            }
+        }
+        self.bin_dir().join(exe_name("transcribe-server"))
+    }
+
     /// ffmpeg executable: `$FFMPEG_BIN` override, else `ffmpeg` on PATH.
     pub fn ffmpeg_path(&self) -> PathBuf {
         match std::env::var("FFMPEG_BIN") {

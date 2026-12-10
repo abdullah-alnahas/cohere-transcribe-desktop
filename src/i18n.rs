@@ -125,6 +125,10 @@ pub struct Strings {
     pub theme_label: &'static str,
     pub theme_light: &'static str,
     pub theme_dark: &'static str,
+    /// Spec 21 backend strings.
+    pub backend_label: &'static str,
+    pub backend_cli: &'static str,
+    pub backend_server: &'static str,
 }
 
 pub const EN: Strings = Strings {
@@ -211,6 +215,9 @@ pub const EN: Strings = Strings {
     theme_label: "Appearance",
     theme_light: "Light",
     theme_dark: "Dark",
+    backend_label: "Backend",
+    backend_cli: "CLI (per job)",
+    backend_server: "Server (persistent)",
 };
 
 pub const AR: Strings = Strings {
@@ -296,6 +303,9 @@ pub const AR: Strings = Strings {
     theme_label: "المظهر",
     theme_light: "فاتح",
     theme_dark: "داكن",
+    backend_label: "المحرّك",
+    backend_cli: "CLI لكل مهمة",
+    backend_server: "الخادم المستمر",
 };
 
 pub const TR: Strings = Strings {
@@ -382,6 +392,9 @@ pub const TR: Strings = Strings {
     theme_label: "Görünüm",
     theme_light: "Açık",
     theme_dark: "Koyu",
+    backend_label: "Arka uç",
+    backend_cli: "CLI (görev başına)",
+    backend_server: "Sunucu (kalıcı)",
 };
 
 /// Interface language selected in the settings popover (Spec 16).
@@ -540,7 +553,7 @@ pub fn fill(template: &str, replacements: &[(&str, String)]) -> String {
 mod tests {
     use super::*;
 
-    fn every_field(s: &Strings) -> [(&'static str, &'static str); 81] {
+    fn every_field(s: &Strings) -> [(&'static str, &'static str); 84] {
         [
             ("app_title", s.app_title),
             ("path_placeholder", s.path_placeholder),
@@ -623,6 +636,9 @@ mod tests {
             ("theme_label", s.theme_label),
             ("theme_light", s.theme_light),
             ("theme_dark", s.theme_dark),
+            ("backend_label", s.backend_label),
+            ("backend_cli", s.backend_cli),
+            ("backend_server", s.backend_server),
         ]
     }
 

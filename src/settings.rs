@@ -32,7 +32,25 @@ impl Theme {
     }
 }
 
-/// The persisted choices (Specs 18 + 20).
+/// Transcription backend (Spec 21): CLI child process per job, or
+/// the persistent `transcribe-server` HTTP backend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backend {
+    #[default]
+    Cli,
+    Server,
+}
+
+impl Backend {
+    pub fn code(self) -> &'static str {
+        match self {
+            Backend::Cli => "cli",
+            Backend::Server => "server",
+        }
+    }
+}
+
+/// The persisted choices (Specs 18 + 20 + 21).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub ui_lang: Option<UiLang>,
@@ -42,6 +60,7 @@ pub struct Settings {
     pub mode: Option<TranscriptMode>,
     pub word_timestamps: Option<bool>,
     pub theme: Option<Theme>,
+    pub backend: Option<Backend>,
 }
 
 impl Settings {
@@ -76,6 +95,13 @@ impl Settings {
                     s.mode = match value.to_ascii_lowercase().as_str() {
                         "verbatim" => Some(TranscriptMode::Verbatim),
                         "clean" => Some(TranscriptMode::Clean),
+                        _ => None,
+                    };
+                }
+                "backend" => {
+                    s.backend = match value.to_ascii_lowercase().as_str() {
+                        "cli" => Some(Backend::Cli),
+                        "server" => Some(Backend::Server),
                         _ => None,
                     };
                 }
@@ -120,6 +146,9 @@ impl Settings {
         }
         if let Some(wt) = self.word_timestamps {
             out.push_str(&format!("word_timestamps={wt}\n"));
+        }
+        if let Some(backend) = self.backend {
+            out.push_str(&format!("backend={}\n", backend.code()));
         }
         if let Some(theme) = self.theme {
             out.push_str(&format!("theme={}\n", theme.code()));
@@ -185,6 +214,7 @@ mod tests {
             mode: Some(TranscriptMode::Clean),
             word_timestamps: Some(true),
             theme: Some(Theme::Dark),
+            backend: Some(Backend::Server),
         };
         assert_eq!(Settings::parse(&s.render()), s);
     }
@@ -222,6 +252,7 @@ mod tests {
             mode: Some(TranscriptMode::Verbatim),
             word_timestamps: Some(false),
             theme: Some(Theme::Light),
+            backend: Some(Backend::Cli),
         };
         s.save(&path);
         assert_eq!(Settings::load(&path), s);

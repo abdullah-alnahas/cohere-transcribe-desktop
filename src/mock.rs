@@ -52,12 +52,15 @@ impl Transcriber for MockTranscriber {
         emit(JobEvent::Log("mock: simulated model load".to_string()));
         emit(JobEvent::Stage(Stage::Transcribing));
 
-        let steps = 10;
-        let step = self.delay / steps as u32;
-        for _ in 0..steps {
+        // Emit the text word-by-word as TranscriptChunks (Spec 9) so the
+        // live-transcript panel demonstrably fills during a mock run.
+        let words: Vec<&str> = self.text.split_whitespace().collect();
+        let step = self.delay / words.len().max(1) as u32;
+        for word in &words {
             if cancel.is_cancelled() {
                 return Err(TranscribeError::Cancelled);
             }
+            emit(JobEvent::TranscriptChunk(format!("{word} ")));
             std::thread::sleep(step);
         }
         if cancel.is_cancelled() {
@@ -116,6 +119,16 @@ mod tests {
             Ev::Stage(Stage::LoadingModel(ModelSize::Nano))
         ));
         assert!(matches!(events.last().unwrap(), Ev::Stage(Stage::Done)));
+        // Spec 9: word chunks stream before Done and reassemble to the text.
+        let chunks: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                Ev::TranscriptChunk(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(chunks.len(), 2, "one chunk per word: {chunks:?}");
+        assert_eq!(chunks.concat().trim(), "Mock transcript.");
     }
 
     #[test]

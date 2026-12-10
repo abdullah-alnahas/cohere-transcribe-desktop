@@ -229,6 +229,11 @@ pub enum JobEvent {
     Stage(Stage),
     /// One raw backend log line (stderr), for display only.
     Log(String),
+    /// One fragment of transcript text, emitted as the backend produces
+    /// it (Spec 9). Fragments are appended verbatim by the GUI, so the
+    /// emitter owns any trailing separators. The final parsed
+    /// `Transcript` stays authoritative — chunks are only a live preview.
+    TranscriptChunk(String),
     Completed(Result<Transcript, TranscribeError>),
 }
 

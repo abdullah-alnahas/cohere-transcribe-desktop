@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -207,6 +207,11 @@ pub struct App {
     confirm_target: Option<PathBuf>,
     notice: Option<String>,
     error: Option<String>,
+    /// Transcript fragments received so far for the running job
+    /// (Spec 9 live panel); cleared when a job starts/ends.
+    live_transcript: String,
+    /// When the running job started (elapsed shown by the progress bar).
+    job_started: Option<Instant>,
 }
 
 impl App {
@@ -253,6 +258,8 @@ impl App {
             confirm_target: None,
             notice: None,
             error: None,
+            live_transcript: String::new(),
+            job_started: None,
         };
         app.refresh_ready();
         app.worker.capabilities();
@@ -324,6 +331,8 @@ impl App {
             cancel,
             stage: Some(Stage::ExtractingAudio),
         };
+        self.live_transcript.clear();
+        self.job_started = Some(Instant::now());
         self.logs.clear();
         self.completed = None;
         self.confirm_target = None;
@@ -404,6 +413,8 @@ impl App {
                     self.state = RunState::Idle;
                     self.current_job = None;
                     self.pending_source = None;
+                    self.live_transcript.clear();
+                    self.job_started = None;
                     self.error = Some(
                         "The transcription worker exited unexpectedly. Restart the app."
                             .to_string(),
@@ -439,6 +450,21 @@ impl App {
                         }
                     }
                 }
+                WorkerEvent::TranscriptChunk { job_id, text } => {
+                    if Some(job_id) == self.current_job {
+                        self.live_transcript.push_str(&text);
+                        // Bound the preview (a very long recording must
+                        // not grow it without limit); the run's final
+                        // Transcript is unaffected.
+                        if self.live_transcript.len() > 200_000 {
+                            let mut drop = self.live_transcript.len() - 100_000;
+                            while !self.live_transcript.is_char_boundary(drop) {
+                                drop += 1;
+                            }
+                            self.live_transcript.drain(..drop);
+                        }
+                    }
+                }
                 WorkerEvent::Completed { job_id, result } => {
                     if Some(job_id) != self.current_job {
                         continue;
@@ -463,6 +489,11 @@ impl App {
                         }
                     }
                     self.state = RunState::Idle;
+                    // The result card (authoritative) replaces the live
+                    // preview on success; on error/cancel the preview
+                    // is stale, so drop it too.
+                    self.live_transcript.clear();
+                    self.job_started = None;
                 }
                 WorkerEvent::Ready { model, result } => {
                     if model == self.model {
@@ -931,9 +962,21 @@ impl eframe::App for App {
                                 });
                             } else if let RunState::Running { stage, .. } = &self.state {
                                 let label = stage.as_ref().map(stage_label).unwrap_or_default();
+                                let elapsed = self
+                                    .job_started
+                                    .map(|t| t.elapsed())
+                                    .unwrap_or_default();
+                                // Stage-mapped progress (Spec 9): moves
+                                // honestly, never fakes a precise percent.
+                                ui.add(
+                                    egui::ProgressBar::new(progress_fraction(stage.as_ref(), elapsed))
+                                        .animate(true)
+                                        .desired_width(ui.available_width()),
+                                );
+                                ui.add_space(4.0);
                                 ui.horizontal(|ui| {
                                     ui.spinner();
-                                    ui.label(label);
+                                    ui.label(format!("{label} ({})", format_elapsed(elapsed)));
                                     if ui.button("Cancel").clicked() {
                                         self.cancel_job();
                                     }
@@ -961,6 +1004,34 @@ impl eframe::App for App {
                                 }
                             }
                         });
+
+                        // --- Live transcript (Spec 9: while running only) ---
+                        if self.is_running() {
+                            ui.add_space(10.0);
+                            ui.label(step_title("Live transcript"));
+                            ui.add_space(4.0);
+                            card_frame().show(ui, |ui| {
+                                ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
+                                egui::ScrollArea::vertical()
+                                    .id_salt("live_transcript")
+                                    .max_height(140.0)
+                                    .stick_to_bottom(true)
+                                    .show(ui, |ui| {
+                                        if self.live_transcript.is_empty() {
+                                            ui.colored_label(
+                                                MUTED,
+                                                "Waiting for transcript text… \
+                                                 (the model may only hand over the text at the end)",
+                                            );
+                                        } else {
+                                            ui.add(
+                                                egui::Label::new(&self.live_transcript)
+                                                    .selectable(true),
+                                            );
+                                        }
+                                    });
+                            });
+                        }
 
                         // --- Result card (only once there is something to show) ---
                         if self.completed.is_some() {
@@ -1065,6 +1136,32 @@ fn stage_label(stage: &Stage) -> String {
         Stage::LoadingModel(model) => format!("Loading model ({})…", model.dir_name()),
         Stage::Transcribing => "Transcribing…".to_string(),
         Stage::Done => "Done".to_string(),
+    }
+}
+
+/// Honest, coarse progress fraction (Spec 9): no backend here reports a
+/// truthful percent, so the bar is stage-mapped and creeps asymptotically
+/// inside the Transcribing band — it moves, but never claims 100% before
+/// the job actually completes. Monotonic within a run, always in (0, 1).
+fn progress_fraction(stage: Option<&Stage>, elapsed: Duration) -> f32 {
+    let t = elapsed.as_secs_f32();
+    match stage {
+        None => 0.05,
+        Some(Stage::ExtractingAudio) => 0.10,
+        Some(Stage::LoadingModel(_)) => 0.25,
+        // 0.45 at t=0, ~0.68 at 2 min, ~0.83 at 10 min, never reaching 0.90.
+        Some(Stage::Transcribing) => 0.45 + 0.45 * (t / (t + 120.0)),
+        Some(Stage::Done) => 1.0,
+    }
+}
+
+/// `"0:12"` / `"12s"` style elapsed label for the progress row.
+fn format_elapsed(elapsed: Duration) -> String {
+    let secs = elapsed.as_secs();
+    if secs < 60 {
+        format!("{secs}s elapsed")
+    } else {
+        format!("{}:{:02} elapsed", secs / 60, secs % 60)
     }
 }
 
@@ -1250,5 +1347,35 @@ mod tests {
         // Accent used for large/important elements: WCAG non-text 3:1 floor.
         assert!(contrast_ratio(AMBER, CREAM) >= 3.0);
         assert!(contrast_ratio(AMBER, CARD) >= 3.0);
+    }
+
+    #[test]
+    fn progress_fraction_is_monotonic_and_honest() {
+        // Spec 9: no fake 100% before completion; stages advance in order;
+        // the Transcribing band creeps but stays below 0.90.
+        let extract = progress_fraction(Some(&Stage::ExtractingAudio), Duration::ZERO);
+        let load = progress_fraction(Some(&Stage::LoadingModel(ModelSize::Nano)), Duration::ZERO);
+        let transcribe_early = progress_fraction(Some(&Stage::Transcribing), Duration::ZERO);
+        let transcribe_late =
+            progress_fraction(Some(&Stage::Transcribing), Duration::from_secs(600));
+        let done = progress_fraction(Some(&Stage::Done), Duration::ZERO);
+        assert!(extract < load && load < transcribe_early, "stage order");
+        assert!(transcribe_early < transcribe_late, "creeps over time");
+        assert!(
+            transcribe_late < 0.90,
+            "never claims near-done: {transcribe_late}"
+        );
+        assert_eq!(done, 1.0);
+        for f in [extract, load, transcribe_early, transcribe_late] {
+            assert!(f > 0.0 && f < 1.0, "in (0,1): {f}");
+        }
+    }
+
+    #[test]
+    fn elapsed_label_formats_seconds_and_minutes() {
+        assert_eq!(format_elapsed(Duration::from_secs(0)), "0s elapsed");
+        assert_eq!(format_elapsed(Duration::from_secs(45)), "45s elapsed");
+        assert_eq!(format_elapsed(Duration::from_secs(65)), "1:05 elapsed");
+        assert_eq!(format_elapsed(Duration::from_secs(600)), "10:00 elapsed");
     }
 }

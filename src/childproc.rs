@@ -11,7 +11,7 @@
 //!   needed — proven in the Phase 1 probe).
 
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -68,13 +68,22 @@ impl ProcessOutput {
     }
 }
 
-/// Run `exe args…`, forwarding stderr lines to `on_log` as they arrive.
+/// One line of child output, forwarded as it arrives (Spec 9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutputLine {
+    Stdout(String),
+    Stderr(String),
+}
+
+/// Run `exe args…`, forwarding output lines to `on_line` as they arrive.
+/// Both streams are still collected in full: stderr feeds the error tail,
+/// stdout is returned verbatim (modulo line joining) in `ProcessOutput`.
 /// Returns `Err(Cancelled)` (child killed + reaped) if `cancel` fires.
 pub fn run_process(
     exe: &Path,
     args: &[std::ffi::OsString],
     cancel: &CancelToken,
-    on_log: &mut dyn FnMut(String),
+    on_line: &mut dyn FnMut(OutputLine),
 ) -> Result<ProcessOutput, TranscribeError> {
     let mut cmd = Command::new(exe);
     cmd.args(args)
@@ -120,13 +129,23 @@ pub fn run_process(
         }
     };
 
-    // stdout drain thread -> bytes via channel.
-    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>();
-    if let Some(mut stdout) = child.stdout.take() {
+    // stdout drain thread -> lines via channel (Spec 9: forwarded live
+    // so a streaming backend's transcript can be shown as it arrives;
+    // the lines are also reassembled into the returned stdout).
+    let (out_tx, out_rx) = mpsc::channel::<String>();
+    if let Some(stdout) = child.stdout.take() {
         std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stdout.read_to_end(&mut buf);
-            let _ = out_tx.send(buf);
+            let reader = BufReader::new(stdout);
+            for line in reader.lines() {
+                match line {
+                    Ok(l) => {
+                        if out_tx.send(l).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
         });
     }
 
@@ -149,18 +168,33 @@ pub fn run_process(
     }
 
     let mut stderr_ring: VecDeque<String> = VecDeque::new();
-    let push_line = |ring: &mut VecDeque<String>, line: String, on_log: &mut dyn FnMut(String)| {
-        if ring.len() >= STDERR_RING_CAP {
-            ring.pop_front();
-        }
-        ring.push_back(line.clone());
-        on_log(line);
-    };
+    let mut stdout_lines: Vec<String> = Vec::new();
+    // Forward a stderr line: keep the tail ring, then emit live.
+    macro_rules! push_stderr {
+        ($line:expr) => {{
+            let line: String = $line;
+            if stderr_ring.len() >= STDERR_RING_CAP {
+                stderr_ring.pop_front();
+            }
+            stderr_ring.push_back(line.clone());
+            on_line(OutputLine::Stderr(line));
+        }};
+    }
+    macro_rules! push_stdout {
+        ($line:expr) => {{
+            let line: String = $line;
+            stdout_lines.push(line.clone());
+            on_line(OutputLine::Stdout(line));
+        }};
+    }
     let status;
     loop {
-        // Forward any log lines that arrived.
+        // Forward any lines that arrived.
         while let Ok(line) = err_rx.try_recv() {
-            push_line(&mut stderr_ring, line, on_log);
+            push_stderr!(line);
+        }
+        while let Ok(line) = out_rx.try_recv() {
+            push_stdout!(line);
         }
         match child.try_wait() {
             Ok(Some(s)) => {
@@ -187,33 +221,56 @@ pub fn run_process(
     }
 
     // Child exited: collect remaining output. Channels close when the
-    // drain threads hit EOF, which follows process exit.
-    let stdout_bytes = out_rx
-        .recv_timeout(Duration::from_secs(5))
-        .unwrap_or_default();
-    while let Ok(line) = err_rx.try_recv() {
-        push_line(&mut stderr_ring, line, on_log);
-    }
-    // Brief grace period for the stderr thread to flush trailing lines.
+    // drain threads hit EOF, which follows process exit. Brief grace
+    // period for both threads to flush trailing lines (Spec 9 keeps the
+    // stdout grace too, so the last transcript lines are not dropped).
     let deadline = std::time::Instant::now() + Duration::from_millis(200);
+    let mut out_done = false;
+    let mut err_done = false;
     loop {
-        match err_rx.recv_timeout(Duration::from_millis(25)) {
-            Ok(line) => {
-                push_line(&mut stderr_ring, line, on_log);
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if std::time::Instant::now() >= deadline {
-                    break;
+        let mut progressed = false;
+        if !err_done {
+            match err_rx.try_recv() {
+                Ok(line) => {
+                    push_stderr!(line);
+                    progressed = true;
                 }
+                Err(mpsc::TryRecvError::Disconnected) => err_done = true,
+                Err(mpsc::TryRecvError::Empty) => {}
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if !out_done {
+            match out_rx.try_recv() {
+                Ok(line) => {
+                    push_stdout!(line);
+                    progressed = true;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => out_done = true,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if out_done && err_done {
+            break;
+        }
+        if !progressed {
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
     let stderr_lines: Vec<String> = stderr_ring.into_iter().collect();
+    // Reassembled stdout: `lines()` stripped the separators, so re-join
+    // with '\n' (parsers trim/split on lines, so this is lossless for
+    // every consumer here).
+    let mut stdout = stdout_lines.join("\n");
+    if !stdout.is_empty() {
+        stdout.push('\n');
+    }
     Ok(ProcessOutput {
         exit_code: status.code(),
-        stdout: String::from_utf8_lossy(&stdout_bytes).to_string(),
+        stdout,
         stderr_tail: tail_lines(&stderr_lines, 10),
     })
 }

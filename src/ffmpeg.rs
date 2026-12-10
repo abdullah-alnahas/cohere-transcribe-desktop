@@ -94,7 +94,11 @@ impl MediaPreparer for FfmpegMediaPreparer {
             dst_wav.as_os_str().to_os_string(),
         ];
         let out = run_process(&self.ffmpeg, &args, cancel, &mut |line| {
-            emit(JobEvent::Log(line));
+            use crate::childproc::OutputLine;
+            if let OutputLine::Stderr(line) = line {
+                emit(JobEvent::Log(line));
+            }
+            // ffmpeg stdout carries no transcript text; ignore it.
         })?;
         if let Err(e) = out.ensure_success() {
             // Name the tool that actually failed and suggest a fix:

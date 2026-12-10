@@ -14,8 +14,8 @@ Show transcription progress and a live transcript/stream panel while a job runs.
 - On completion, the existing result card still shows the final transcript.
 
 ## Acceptance criteria
-- [ ] AC1: Worker/domain carry TranscriptChunk events tagged with JobId.
-- [ ] AC2: CLI runner streams stdout lines as TranscriptChunk events during transcription.
-- [ ] AC3: GUI shows a progress bar + elapsed time during run and a live transcript panel that updates as chunks arrive.
-- [ ] AC4: Existing tests pass; new tests cover chunk forwarding/parsing path.
-- [ ] AC5: fmt/clippy/test green.
+- [x] AC1: Worker/domain carry TranscriptChunk events tagged with JobId.
+- [x] AC2: CLI runner streams stdout lines as TranscriptChunk events during transcription.
+- [x] AC3: GUI shows a progress bar + elapsed time during run and a live transcript panel that updates as chunks arrive.
+- [x] AC4: Existing tests pass; new tests cover chunk forwarding/parsing path.
+- [x] AC5: fmt/clippy/test green.

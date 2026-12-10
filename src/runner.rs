@@ -58,6 +58,11 @@ pub enum WorkerEvent {
         job_id: JobId,
         line: String,
     },
+    /// Live transcript fragment (Spec 9); the GUI appends it verbatim.
+    TranscriptChunk {
+        job_id: JobId,
+        text: String,
+    },
     Completed {
         job_id: JobId,
         result: Result<Transcript, TranscribeError>,
@@ -98,6 +103,7 @@ pub fn run_job(
         let tagged = match e {
             JobEvent::Stage(stage) => WorkerEvent::Stage { job_id, stage },
             JobEvent::Log(line) => WorkerEvent::Log { job_id, line },
+            JobEvent::TranscriptChunk(text) => WorkerEvent::TranscriptChunk { job_id, text },
             // Backends never emit Completed (the runner owns it); forward
             // defensively rather than dropping.
             JobEvent::Completed(result) => WorkerEvent::Completed { job_id, result },
@@ -317,6 +323,7 @@ mod tests {
             match ev {
                 WorkerEvent::Stage { job_id, .. }
                 | WorkerEvent::Log { job_id, .. }
+                | WorkerEvent::TranscriptChunk { job_id, .. }
                 | WorkerEvent::Completed { job_id, .. } => assert_eq!(*job_id, JobId(7)),
                 _ => {}
             }
@@ -335,6 +342,14 @@ mod tests {
                 ..
             }
         )));
+        // Spec 9: live chunks arrive before completion and reassemble.
+        let mut live = String::new();
+        for e in &events {
+            if let WorkerEvent::TranscriptChunk { text, .. } = e {
+                live.push_str(text);
+            }
+        }
+        assert_eq!(live.trim(), "hello runner");
         assert!(matches!(
             events.last().unwrap(),
             WorkerEvent::Completed { job_id: JobId(7), result: Ok(t) } if t.text == "hello runner"

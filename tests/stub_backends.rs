@@ -112,6 +112,79 @@ fn cli_success_records_args_and_returns_transcript() {
 }
 
 #[test]
+fn cli_streams_stdout_lines_as_transcript_chunks() {
+    // Spec 9: stdout text lines arrive as TranscriptChunk events during
+    // the run, before the final authoritative parse.
+    let (_tmp, store, _argv) = setup_stub("echo 'line one'\necho 'line two'");
+    let cli = CliTranscriber::new(store.clone());
+    let mut events = Vec::new();
+    let out = cli
+        .transcribe(
+            &req(PathBuf::from("/tmp/audio.wav"), ModelSize::Nano),
+            &CancelToken::new(),
+            &mut |e| events.push(e),
+        )
+        .unwrap();
+    assert_eq!(out.text, "line one\nline two");
+    let chunks: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            JobEvent::TranscriptChunk(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        chunks,
+        vec!["line one\n".to_string(), "line two\n".to_string()]
+    );
+}
+
+#[test]
+fn cli_chunks_exclude_word_timestamp_lines() {
+    // With --word-timestamps the live preview must show transcript text
+    // only — never the `start end word` lines the final parser consumes.
+    let (_tmp, store, _argv) =
+        setup_stub("echo 'Hello world.'\necho '0.00 0.50 Hello'\necho '0.50 1.00 world'");
+    let cli = CliTranscriber::new(store.clone());
+    let mut r = req(PathBuf::from("/tmp/audio.wav"), ModelSize::Nano);
+    r.word_timestamps = true;
+    let mut events = Vec::new();
+    let out = cli
+        .transcribe(&r, &CancelToken::new(), &mut |e| events.push(e))
+        .unwrap();
+    assert_eq!(out.words.as_ref().unwrap().len(), 2);
+    let chunks: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            JobEvent::TranscriptChunk(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chunks, vec!["Hello world.\n".to_string()]);
+}
+
+#[test]
+fn run_process_forwards_both_streams_and_returns_stdout() {
+    use cohere_transcribe_desktop::childproc::{run_process, OutputLine};
+    let mut lines = Vec::new();
+    let out = run_process(
+        Path::new("/bin/sh"),
+        &[
+            std::ffi::OsString::from("-c"),
+            std::ffi::OsString::from("echo out1; echo err1 >&2; echo out2"),
+        ],
+        &CancelToken::new(),
+        &mut |l| lines.push(l),
+    )
+    .unwrap();
+    assert_eq!(out.exit_code, Some(0));
+    assert_eq!(out.stdout, "out1\nout2\n");
+    assert!(lines.contains(&OutputLine::Stdout("out1".to_string())));
+    assert!(lines.contains(&OutputLine::Stdout("out2".to_string())));
+    assert!(lines.contains(&OutputLine::Stderr("err1".to_string())));
+}
+
+#[test]
 fn cli_full_model_uses_full_dir() {
     let (_tmp, store, argv_file) = setup_stub("echo 'full text'");
     let cli = CliTranscriber::new(store.clone());

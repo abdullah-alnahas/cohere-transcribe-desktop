@@ -102,8 +102,25 @@ impl Transcriber for CliTranscriber {
             args.push("--word-timestamps".into());
         }
         args.push(req.wav_path.as_os_str().to_os_string());
+        let word_timestamps = req.word_timestamps;
         let out = run_process(&bin, &args, cancel, &mut |line| {
-            emit(JobEvent::Log(line));
+            use crate::childproc::OutputLine;
+            match line {
+                OutputLine::Stderr(line) => emit(JobEvent::Log(line)),
+                OutputLine::Stdout(line) => {
+                    // Live preview only (Spec 9): transcript text lines,
+                    // never the `start end word` timestamp lines. The
+                    // pinned binary emits everything at the end today,
+                    // but a streaming backend fills the panel gradually.
+                    // Final parsing below stays authoritative either way.
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty()
+                        && !(word_timestamps && parse_word_line(trimmed).is_some())
+                    {
+                        emit(JobEvent::TranscriptChunk(format!("{trimmed}\n")));
+                    }
+                }
+            }
         })?
         .ensure_success()?;
         let transcript = parse_cli_output(&out.stdout, req.model, req.word_timestamps)?;

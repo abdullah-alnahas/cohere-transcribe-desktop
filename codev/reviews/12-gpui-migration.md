@@ -56,3 +56,14 @@ kept; saved files were already logical-order and remain untouched).
   (titlebar, ellipsized filename, dropdown popup, scrollbar drag,
   running ETA), /tmp/opencode/gpui-*.png (full flow).
 - Agent guide: GPUI.md (patterns + update procedure for new gpui versions).
+
+## Addendum (2026-12-10, Browse bugfix)
+
+The "Browse dialog unverified headless" note is resolved: the dialog
+never presented because rfd was called without a parent window
+handle, so the xdg-portal GTK backend could not associate/present it
+(the background pick thread hung). Fixed by passing the gpui `Window`
+as rfd parent (`set_parent`, raw handles moved to the dialog thread)
+and verified end-to-end under Xvfb with a private portal session —
+real GTK chooser, pick fills the path field, Transcribe enables.
+See `[Bugfix]` commit + `codev/resources/gui-clickthrough.md`.

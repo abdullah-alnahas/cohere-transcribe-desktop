@@ -934,6 +934,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "libc",
+ "raw-window-handle",
  "rfd",
  "rustybuzz",
  "sha2",

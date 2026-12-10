@@ -50,7 +50,13 @@ gpui code — APIs differ from blog posts).
   this.update(|this, cx| { drain channels; cx.notify() if changed }) })`
   — our worker uses a std mpsc channel drained inside the update.
 - Blocking work (file dialog): plain `std::thread` + mpsc, applied in the
-  poll loop. gpui has no file dialog.
+  poll loop. gpui has no file dialog. **Must** pass the gpui `Window` as
+  rfd parent (`FileDialog::set_parent`; gpui `Window` implements
+  `HasWindowHandle`/`HasDisplayHandle` — call the trait method fully
+  qualified, the inherent `window_handle()` shadows it, and snapshot the
+  raw handles into a small `Send` wrapper for the dialog thread).
+  Without a parent, the xdg-portal GTK backend logs "Unhandled parent
+  window type" and never presents the dialog — the pick hangs forever.
 - Scrolling: `.id("…").overflow_y_scroll()` + `ScrollHandle`.
   GOTCHA: `handle.max_offset()` updates **one frame after layout** — at
   the frame where content first appears it is still 0. Record the max

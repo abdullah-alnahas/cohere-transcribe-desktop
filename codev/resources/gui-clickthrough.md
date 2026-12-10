@@ -54,9 +54,18 @@ scrollbar drags, close) under Xvfb + openbox. Screenshots:
 
 ## Not covered headless
 
-- The rfd file dialog (xdg-portal needs a real desktop session);
-  Browse is implemented on a background thread and the rest of the
-  flow is click-verified, but the dialog itself is unverified here.
+- The rfd file dialog **is** verifiable headless (fixed 2026-12-10,
+  see Bugfix commit): start a private session bus
+  (`dbus-daemon --session --fork --print-address`), run
+  `/usr/libexec/xdg-desktop-portal` + `xdg-desktop-portal-gtk` with
+  `DISPLAY=:99 XDG_CURRENT_DESKTOP=gnome` and
+  `~/.config/xdg-desktop-portal/portals.conf` containing
+  `[preferred] default=gtk`, then launch the app with that
+  `DBUS_SESSION_BUS_ADDRESS`. The app must pass its gpui window as
+  the rfd parent (`FileDialog::set_parent`) — without a parent the
+  GTK portal backend logs "Unhandled parent window type" and never
+  presents the dialog (the pick hangs). With the parent handle the
+  real GTK chooser appears and the full pick flow verifies.
 - Minimize-window unmapping under Xvfb/openbox was not observed
   (button wired to `window.minimize_window()`; likely an X11
   iconify quirk of the test rig).

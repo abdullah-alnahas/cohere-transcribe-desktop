@@ -133,6 +133,38 @@ enum RunState {
 /// A finished job: the transcript plus the *exact* media file it was
 /// transcribed from. Save always targets this source, never whatever the
 /// user has typed into the path field since.
+/// Sendable snapshot of the gpui window/display raw handles, used as
+/// the rfd file-dialog parent on the dialog thread.
+struct ParentHandle {
+    window: raw_window_handle::RawWindowHandle,
+    display: raw_window_handle::RawDisplayHandle,
+}
+
+// SAFETY: the raw handles bottom out in plain ids (XID / display
+// pointer) that are only read on the dialog thread; this mirrors
+// rfd's own cross-thread parent handling.
+unsafe impl Send for ParentHandle {}
+
+impl raw_window_handle::HasWindowHandle for ParentHandle {
+    fn window_handle(
+        &self,
+    ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        // SAFETY: handles were borrowed from the live gpui window at
+        // click time; rfd only reads them to build the portal parent
+        // identifier ("x11:<xid>") on the dialog thread.
+        Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(self.window) })
+    }
+}
+
+impl raw_window_handle::HasDisplayHandle for ParentHandle {
+    fn display_handle(
+        &self,
+    ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        // SAFETY: see window_handle above.
+        Ok(unsafe { raw_window_handle::DisplayHandle::borrow_raw(self.display) })
+    }
+}
+
 struct CompletedJob {
     source: PathBuf,
     transcript: Transcript,
@@ -717,17 +749,39 @@ impl TranscribeView {
     /// The dialog runs on a background thread (a blocking modal would
     /// freeze the gpui main loop); the result is applied in `poll`
     /// via `drain_browse`, with the egui version's exact notices.
-    fn browse_for_file(&mut self) {
+    fn browse_for_file(&mut self, window: &Window) {
         if self.browse_rx.is_some() {
             return;
         }
         let (tx, rx) = channel();
         let (audio_video, audio_only) = (self.s().browse_audio_video, self.s().browse_audio_only);
+        // Parent handle for the xdg-portal FileChooser: without it the
+        // GTK portal backend cannot associate/present the dialog
+        // ("Unhandled parent window type") and the pick hangs forever
+        // (verified headless under Xvfb — see gui-clickthrough.md).
+        // Raw handles are moved to the dialog thread, like rfd does.
+        // NOTE: gpui's inherent `Window::window_handle()` (returns
+        // AnyWindowHandle) shadows the trait method — call it fully
+        // qualified to get the raw-window-handle trait version.
+        use raw_window_handle::HasDisplayHandle as _;
+        let parent = match (
+            raw_window_handle::HasWindowHandle::window_handle(window),
+            window.display_handle(),
+        ) {
+            (Ok(w), Ok(d)) => Some(ParentHandle {
+                window: w.as_raw(),
+                display: d.as_raw(),
+            }),
+            _ => None,
+        };
         std::thread::spawn(move || {
-            let picked = rfd::FileDialog::new()
+            let mut dialog = rfd::FileDialog::new()
                 .add_filter(audio_video, &MEDIA_EXTENSIONS)
-                .add_filter(audio_only, &AUDIO_EXTENSIONS)
-                .pick_file();
+                .add_filter(audio_only, &AUDIO_EXTENSIONS);
+            if let Some(parent) = &parent {
+                dialog = dialog.set_parent(parent);
+            }
+            let picked = dialog.pick_file();
             let _ = tx.send(picked);
         });
         self.browse_rx = Some(rx);
@@ -886,8 +940,8 @@ impl TranscribeView {
                 if !busy {
                     change = change.on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|this, _ev, _window, cx| {
-                            this.browse_for_file();
+                        cx.listener(|this, _ev, window, cx| {
+                            this.browse_for_file(window);
                             cx.notify();
                         }),
                     );
@@ -929,8 +983,8 @@ impl TranscribeView {
                 if !busy {
                     choose = choose.on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|this, _ev, _window, cx| {
-                            this.browse_for_file();
+                        cx.listener(|this, _ev, window, cx| {
+                            this.browse_for_file(window);
                             cx.notify();
                         }),
                     );

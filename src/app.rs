@@ -282,6 +282,8 @@ pub struct TranscribeView {
     open_dropdown: Option<DropdownKind>,
     /// Titlebar settings popover (Spec 16) is showing.
     settings_open: bool,
+    /// Last window title pushed (runtime locale sync, Bugfix).
+    last_window_title: &'static str,
     /// Window-space bounds of the gear button, each dropdown toggle,
     /// and each open popup card, refreshed every frame by
     /// `on_children_prepainted` listeners on their wrappers. The
@@ -407,6 +409,7 @@ impl TranscribeView {
             details_open: false,
             open_dropdown: None,
             settings_open: false,
+            last_window_title: "",
             gear_bounds: Rc::new(Cell::new(zero_bounds())),
             lang_bounds: Rc::new(Cell::new(zero_bounds())),
             style_bounds: Rc::new(Cell::new(zero_bounds())),
@@ -424,7 +427,7 @@ impl TranscribeView {
             tick: 0,
             _quit_subscription: quit_subscription,
         };
-        let placeholder = view.ui_lang.strings().path_placeholder;
+        let placeholder = crate::i18n::path_placeholder(view.ui_lang);
         view.path_input
             .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
         view.refresh_ready();
@@ -626,9 +629,10 @@ impl TranscribeView {
         self.dl_cancel = Some(cancel);
         self.logs.clear();
         self.error = None;
-        self.notice = Some(fill(
+        self.notice = Some(self.s().render(
             self.s().downloading_missing_pieces,
             &[("{model}", model.dir_name().to_string())],
+            self.is_rtl(),
         ));
     }
 
@@ -651,9 +655,10 @@ impl TranscribeView {
                     done = true;
                 }
                 DownloadEvent::Done(Err(e)) => {
-                    self.error = Some(fill(
+                    self.error = Some(self.s().render(
                         self.s().download_failed,
                         &[("{error}", e.to_string())],
+                        self.is_rtl(),
                     ));
                     done = true;
                 }
@@ -858,9 +863,10 @@ impl TranscribeView {
         match save_decision(&target, confirmed) {
             SaveDecision::NeedsConfirm => {
                 self.confirm_target = Some(target.clone());
-                self.notice = Some(fill(
+                self.notice = Some(self.s().render(
                     self.s().save_already_exists,
                     &[("{path}", target.display().to_string())],
+                    self.is_rtl(),
                 ));
                 self.error = None;
             }
@@ -873,22 +879,24 @@ impl TranscribeView {
                 match std::fs::write(&target, body) {
                     Ok(()) => {
                         self.confirm_target = None;
-                        self.notice = Some(fill(
+                        self.notice = Some(self.s().render(
                             self.s().saved_to,
                             &[
                                 ("{ext}", ext.to_string()),
                                 ("{path}", target.display().to_string()),
                             ],
+                            self.is_rtl(),
                         ));
                         self.error = None;
                     }
                     Err(e) => {
-                        self.error = Some(fill(
+                        self.error = Some(self.s().render(
                             self.s().could_not_save,
                             &[
                                 ("{path}", target.display().to_string()),
                                 ("{error}", e.to_string()),
                             ],
+                            self.is_rtl(),
                         ));
                         self.notice = None;
                     }
@@ -903,12 +911,17 @@ impl TranscribeView {
             _ => false,
         };
         if armed {
-            fill(
+            self.s().render(
                 self.s().click_again_overwrite,
                 &[("{ext}", ext.to_string())],
+                self.is_rtl(),
             )
         } else {
-            fill(self.s().save_button, &[("{ext}", ext.to_string())])
+            self.s().render(
+                self.s().save_button,
+                &[("{ext}", ext.to_string())],
+                self.is_rtl(),
+            )
         }
     }
 
@@ -931,7 +944,7 @@ impl TranscribeView {
 
     // --- Render sections (same order/copy as the egui layout) ---
 
-    fn header_section(&self) -> Div {
+    fn header_section(&self, cx: &mut Context<Self>) -> Div {
         let s = self.s();
         let rtl = self.is_rtl();
         let mut header = div()
@@ -962,7 +975,18 @@ impl TranscribeView {
                     .child(s.mock_banner),
             );
         }
-        header
+        // Settings gear lives in the main pane (Bugfix: it used to sit
+        // on the client titlebar, where users do not expect controls).
+        let gear = self.settings_gear(cx);
+        div()
+            .flex()
+            .flex_row()
+            .when(rtl, |this| this.flex_row_reverse())
+            .items_start()
+            .gap(px(8.))
+            .w_full()
+            .child(div().flex_1().min_w(px(0.)).child(header))
+            .child(gear)
     }
 
     fn step1_section(&self, cx: &mut Context<Self>) -> Div {
@@ -1413,12 +1437,13 @@ impl TranscribeView {
                 div()
                     .text_color(col(ERROR_TEXT))
                     .when(rtl, |this| this.text_right())
-                    .child(fill(
+                    .child(s.render(
                         s.not_ready_yet,
                         &[
                             ("{error}", e.to_string()),
                             ("{path}", self.store.cache_root().display().to_string()),
                         ],
+                        rtl,
                     )),
             );
             // Repair is also offered for a corrupt installed
@@ -1433,12 +1458,13 @@ impl TranscribeView {
                     .gap(px(8.));
                 let mut download = button_div(
                     "download-missing",
-                    fill(
+                    s.render(
                         s.download_missing_button,
                         &[
                             ("{model}", self.model.dir_name().to_string()),
                             ("{cost}", model_cost_text(self.model, s)),
                         ],
+                        rtl,
                     ),
                     !busy,
                     false,
@@ -1512,7 +1538,7 @@ impl TranscribeView {
                     .child(cancel),
             );
         } else if let RunState::Running { stage, .. } = &self.state {
-            let label = stage_label_local(stage.as_ref(), s);
+            let label = stage_label_local(stage.as_ref(), s, rtl);
             let elapsed = self.job_started.map(|t| t.elapsed()).unwrap_or_default();
             // Spec 11: the same expected-total model drives both the
             // bar and the remaining label, so they can never contradict.
@@ -1530,14 +1556,15 @@ impl TranscribeView {
                 .items_center()
                 .gap(px(8.))
                 .w_full()
-                .child(fill(
+                .child(s.render(
                     s.progress_line,
                     &[
                         ("{label}", label),
-                        ("{elapsed}", elapsed_label_local(s, elapsed)),
+                        ("{elapsed}", elapsed_label_local(s, elapsed, rtl)),
                     ],
+                    rtl,
                 ));
-            if let Some(remaining) = remaining_label_local(s, elapsed, expected) {
+            if let Some(remaining) = remaining_label_local(s, elapsed, expected, rtl) {
                 row = row.child(div().text_color(col(MUTED)).child(remaining));
             }
             let mut cancel = button_div("cancel-job", s.cancel_job, true, false);
@@ -1702,13 +1729,15 @@ impl TranscribeView {
             if !busy {
                 row = row.on_mouse_up(
                     MouseButton::Left,
-                    cx.listener(move |this, _ev, _window, cx| {
+                    cx.listener(move |this, _ev, window, cx| {
                         this.ui_lang = lang;
-                        let placeholder = this.s().path_placeholder;
+                        let placeholder = crate::i18n::path_placeholder(this.ui_lang);
                         let input = this.path_input.clone();
                         input.update(cx, |input, cx| {
                             input.set_placeholder(placeholder, cx);
                         });
+                        window.set_window_title(this.s().app_title);
+                        this.last_window_title = this.s().app_title;
                         this.settings_open = false;
                         cx.notify();
                     }),
@@ -1719,7 +1748,7 @@ impl TranscribeView {
 
         let mut nano = option_row(
             "settings-model-nano",
-            model_display_label(ModelSize::Nano, s),
+            &model_display_label(ModelSize::Nano, s, rtl),
             self.model == ModelSize::Nano,
             rtl,
         );
@@ -1738,7 +1767,7 @@ impl TranscribeView {
         }
         let mut full = option_row(
             "settings-model-full",
-            model_display_label(ModelSize::Full, s),
+            &model_display_label(ModelSize::Full, s, rtl),
             self.model == ModelSize::Full,
             rtl,
         );
@@ -1786,59 +1815,25 @@ impl TranscribeView {
                     .text_size(px(13.))
                     .text_color(col(MUTED))
                     .when(rtl, |this| this.w_full().text_right())
-                    .child(fill(
+                    .child(s.render(
                         s.model_cost_line,
                         &[
                             ("{model}", self.model.dir_name().to_string()),
                             ("{cost}", model_cost_text(self.model, s)),
                         ],
+                        rtl,
                     )),
             )
     }
 
-    /// Client-drawn titlebar (Linux `WindowDecorations::Client`):
-    /// the draggable bar with the window controls. Named "titlebar"
-    /// in UI lore — the strip holding the title plus minimize /
-    /// maximize / close buttons. Dragging it moves the window
-    /// (`start_window_move`); double-click toggles maximize.
-    fn titlebar_section(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let rtl = self.is_rtl();
-        let mut bar = div()
-            .id("titlebar")
-            .flex()
-            .flex_row()
-            .when(rtl, |this| this.flex_row_reverse())
-            .items_center()
-            .gap(px(8.))
-            .w_full()
-            .h(px(38.))
-            .px(px(12.))
-            .bg(col(TITLEBAR))
-            .border_b_1()
-            .border_color(col(BORDER))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_this, ev: &MouseDownEvent, window, _cx| {
-                    if ev.click_count == 2 {
-                        window.zoom_window();
-                    } else {
-                        window.start_window_move();
-                    }
-                }),
-            )
-            .child(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(14.))
-                    .when(rtl, |this| this.text_right())
-                    .child(self.s().app_title),
-            )
-            .child(div().flex_1());
-        // Settings gear (Spec 16), next to the window buttons; the
-        // row's RTL reversal mirrors it to the opposite corner. Its
-        // wrapper captures the gear bounds every frame (first child)
-        // and hosts the deferred anchored settings popover.
+    /// Settings gear button (Spec 16, relocated into the main pane by
+    /// the locale/titlebar bugfix): sits at the trailing edge of the
+    /// heading row — right in LTR, left in RTL. Its wrapper captures
+    /// gear bounds every frame and hosts the deferred anchored
+    /// settings popover.
+    fn settings_gear(&self, cx: &mut Context<Self>) -> Div {
         let busy = self.is_busy();
+        let rtl = self.is_rtl();
         let mut gear = div()
             .id("settings-gear")
             .flex()
@@ -1853,10 +1848,6 @@ impl TranscribeView {
                 this.cursor_pointer()
                     .hover(|style| style.bg(col(CARD_HOVER)))
             })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_this, _ev, _window, cx| cx.stop_propagation()),
-            )
             .child(svg().data(GEAR_SVG).size(px(18.)).text_color(col(MUTED)));
         if !busy {
             gear = gear.on_mouse_up(
@@ -1907,7 +1898,49 @@ impl TranscribeView {
                 .with_priority(2),
             );
         }
-        bar = bar.child(gear_wrapper);
+        gear_wrapper
+    }
+
+    /// Client-drawn titlebar (Linux `WindowDecorations::Client`):
+    /// the draggable bar with the window controls. Named "titlebar"
+    /// in UI lore — the strip holding the title plus minimize /
+    /// maximize / close buttons. Dragging it moves the window
+    /// (`start_window_move`); double-click toggles maximize.
+    fn titlebar_section(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let rtl = self.is_rtl();
+        let mut bar = div()
+            .id("titlebar")
+            .flex()
+            .flex_row()
+            .when(rtl, |this| this.flex_row_reverse())
+            .items_center()
+            .gap(px(8.))
+            .w_full()
+            .h(px(34.))
+            .px(px(14.))
+            .bg(col(TITLEBAR))
+            .shadow_sm()
+            .border_b_1()
+            .border_color(col(BORDER))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_this, ev: &MouseDownEvent, window, _cx| {
+                    if ev.click_count == 2 {
+                        window.zoom_window();
+                    } else {
+                        window.start_window_move();
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(13.))
+                    .text_color(col(MUTED))
+                    .when(rtl, |this| this.text_right())
+                    .child(self.s().app_title),
+            )
+            .child(div().flex_1());
         // Window-control buttons are ours to draw under client
         // decorations (Linux); macOS/Windows draw system captions.
         #[cfg(target_os = "linux")]
@@ -1917,8 +1950,8 @@ impl TranscribeView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .w(px(32.))
-                .h(px(24.))
+                .w(px(36.))
+                .h(px(28.))
                 .rounded(px(6.))
                 .cursor_pointer()
                 .hover(|style| style.bg(col(CARD_HOVER)))
@@ -1936,8 +1969,8 @@ impl TranscribeView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .w(px(32.))
-                .h(px(24.))
+                .w(px(36.))
+                .h(px(28.))
                 .rounded(px(6.))
                 .cursor_pointer()
                 .hover(|style| style.bg(col(CARD_HOVER)))
@@ -1955,8 +1988,8 @@ impl TranscribeView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .w(px(32.))
-                .h(px(24.))
+                .w(px(36.))
+                .h(px(28.))
                 .rounded(px(6.))
                 .cursor_pointer()
                 .hover(|style| style.bg(col(ERROR_TEXT)).text_color(col(CARD)))
@@ -1979,9 +2012,10 @@ impl TranscribeView {
         let rtl = self.is_rtl();
         let (source_text, transcript_text) = match &self.completed {
             Some(done) => (
-                fill(
+                s.render(
                     s.transcribed_from,
                     &[("{path}", done.source.display().to_string())],
+                    rtl,
                 ),
                 done.transcript.text.clone(),
             ),
@@ -2158,11 +2192,16 @@ impl Render for TranscribeView {
             self.log_scroll.scroll_to_bottom();
         }
 
+        let current_title = self.s().app_title;
+        if self.last_window_title != current_title {
+            self.last_window_title = current_title;
+            window.set_window_title(current_title);
+        }
         self.main_max_seen = f32::from(self.main_scroll.max_offset().y);
         self.result_max_seen = f32::from(self.result_scroll.max_offset().y);
         self.log_max_seen = f32::from(self.log_scroll.max_offset().y);
         let titlebar = self.titlebar_section(cx);
-        let header = self.header_section();
+        let header = self.header_section(cx);
         let step1 = self.step1_section(cx);
         let options = self.options_section(cx);
         let step2 = self.step2_section(cx);
@@ -2174,8 +2213,8 @@ impl Render for TranscribeView {
         let details = self.details_section(cx);
 
         // Main scrollbar geometry: the scroll viewport is the window
-        // height minus the 38px titlebar.
-        let main_viewport_h = (f32::from(window.viewport_size().height) - 38.0).max(80.0);
+        // height minus the 34px titlebar.
+        let main_viewport_h = (f32::from(window.viewport_size().height) - 34.0).max(80.0);
         let main_bar = self.scrollbar(
             ScrollKind::Main,
             self.main_scroll.clone(),
@@ -2342,22 +2381,24 @@ fn model_cost_text(size: ModelSize, strings: &Strings) -> String {
 
 /// Model picker label in the selected UI language (Nano/Full and the
 /// parameter counts are proper nouns/numbers and stay as-is).
-fn model_display_label(size: ModelSize, strings: &Strings) -> &'static str {
-    match size {
+fn model_display_label(size: ModelSize, strings: &Strings, rtl: bool) -> String {
+    let label = match size {
         ModelSize::Nano => strings.model_nano_label,
         ModelSize::Full => strings.model_full_label,
-    }
+    };
+    crate::i18n::isolate(label, rtl)
 }
 
 /// Stage label in the selected UI language (Spec 13): the lib
 /// `progress::stage_label` strings are shared with tests, so the view
 /// maps the stage itself; the EN output is identical to the lib's.
-fn stage_label_local(stage: Option<&Stage>, strings: &Strings) -> String {
+fn stage_label_local(stage: Option<&Stage>, strings: &Strings, rtl: bool) -> String {
     match stage {
         Some(Stage::ExtractingAudio) => strings.stage_extracting.to_string(),
-        Some(Stage::LoadingModel(model)) => fill(
+        Some(Stage::LoadingModel(model)) => strings.render(
             strings.stage_loading,
             &[("{model}", model.dir_name().to_string())],
+            rtl,
         ),
         Some(Stage::Transcribing) => strings.stage_transcribing.to_string(),
         Some(Stage::Done) => strings.stage_done.to_string(),
@@ -2367,17 +2408,22 @@ fn stage_label_local(stage: Option<&Stage>, strings: &Strings) -> String {
 
 /// Elapsed label (`45s elapsed` / `1:05 elapsed` in EN) in the selected
 /// UI language; same values as the lib `format_elapsed`.
-fn elapsed_label_local(strings: &Strings, elapsed: Duration) -> String {
+fn elapsed_label_local(strings: &Strings, elapsed: Duration, rtl: bool) -> String {
     let secs = elapsed.as_secs();
     if secs < 60 {
-        fill(strings.elapsed_seconds, &[("{secs}", secs.to_string())])
+        strings.render(
+            strings.elapsed_seconds,
+            &[("{secs}", secs.to_string())],
+            rtl,
+        )
     } else {
-        fill(
+        strings.render(
             strings.elapsed_minutes,
             &[
                 ("{minutes}", (secs / 60).to_string()),
                 ("{seconds}", format!("{:02}", secs % 60)),
             ],
+            rtl,
         )
     }
 }
@@ -2388,18 +2434,20 @@ fn remaining_label_local(
     strings: &Strings,
     elapsed: Duration,
     expected: Option<f64>,
+    rtl: bool,
 ) -> Option<String> {
     let expected = expected?;
     if elapsed.as_secs_f64() >= expected {
         return Some(strings.finishing.to_string());
     }
     let remaining_secs = (expected - elapsed.as_secs_f64()).ceil() as u64;
-    Some(fill(
+    Some(strings.render(
         strings.remaining_estimate,
         &[
             ("{minutes}", (remaining_secs / 60).to_string()),
             ("{seconds}", format!("{:02}", remaining_secs % 60)),
         ],
+        rtl,
     ))
 }
 
@@ -2744,7 +2792,8 @@ mod gpui_ui_tests {
         std::env::set_var("COHERE_TRANSCRIBE_MOCK_TEXT", "hello gpui");
 
         let (view, cx) = cx.add_window_view(|_window, cx| {
-            let input = cx.new(|cx| PathTextInput::new("e.g. /path/to/recording.mp4", cx));
+            let input =
+                cx.new(|cx| PathTextInput::new(crate::i18n::path_placeholder(UiLang::En), cx));
             TranscribeView::new(input, cx)
         });
 

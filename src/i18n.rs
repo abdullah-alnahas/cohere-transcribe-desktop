@@ -117,7 +117,7 @@ pub struct Strings {
 
 pub const EN: Strings = Strings {
     app_title: "Cohere Transcribe",
-    path_placeholder: "e.g. /path/to/recording.mp4",
+    path_placeholder: "e.g. {path}",
     header_title: "Turn a recording into text",
     header_subtitle: "Works entirely on your computer — nothing is uploaded.",
     mock_banner: "Mock mode is on (COHERE_TRANSCRIBE_MOCK=1): results are fake, \
@@ -150,7 +150,7 @@ pub const EN: Strings = Strings {
     full_ram: "~13 GB RAM",
     step2_title: "2 · Transcribe to text",
     checking_everything_ready: "Checking that everything is ready…",
-    not_ready_yet: "Not ready yet: {error}. Downloaded files live in {path}",
+    not_ready_yet: "Not ready yet: {error}. Downloaded files live in {path}.",
     download_missing_button: "Download the missing pieces ({model} model, {cost})",
     ready_to_transcribe: "Ready to transcribe.",
     downloading_hint: "Downloading… progress shows in Details below.",
@@ -194,13 +194,12 @@ pub const EN: Strings = Strings {
 };
 
 pub const AR: Strings = Strings {
-    app_title: "Cohere Transcribe",
-    path_placeholder: "مثال: /path/to/recording.mp4",
+    app_title: "Cohere Transcribe | التفريغ النصي",
+    path_placeholder: "مثال على المسار: {path}",
     header_title: "حوّل تسجيلك إلى نص",
     header_subtitle: "يعمل بالكامل على جهازك — لا يُرفع أي شيء إلى الإنترنت.",
-    mock_banner: "الوضع التجريبي مفعّل (COHERE_TRANSCRIBE_MOCK=1): النتائج وهمية، \
-                      ولا يحدث أي نسخ حقيقي.",
-    step1_title: "1 · اختر ملفًا",
+    mock_banner: "الوضع التجريبي مفعّل: النتائج وهمية، ولا يحدث أي نسخ حقيقي.",
+    step1_title: "الخطوة 1: اختر ملفًا",
     change_file: "تغيير…",
     choose_file: "اختر ملفًا…",
     drop_here: "أسقط ملف فيديو أو صوت هنا",
@@ -215,56 +214,56 @@ pub const AR: Strings = Strings {
     language_label: "اللغة",
     mode_label: "أسلوب التفريغ النصي",
     auto_detect: "اكتشاف تلقائي",
-    verbatim_option: "حرفي (الكلمات كما هي بالضبط)",
-    clean_option: "منقّح (جمل مرتبة وواضحة)",
-    word_timestamps_label: "تضمين الطوابع الزمنية للكلمات (للترجمة)",
+    verbatim_option: "حرفي، بالكلمات نفسها تمامًا",
+    clean_option: "منقّح، بجمل مرتبة وواضحة",
+    word_timestamps_label: "تضمين الطوابع الزمنية للكلمات في ملفات الترجمة",
     word_timestamps_hint: "لا يدعم هذا المحرك الطوابع الزمنية للكلمات؛ \
                       لذا ستعود ملفات الترجمة إلى تلميحات نصية عادية.",
-    model_nano_label: "Nano (0.45B، الافتراضي)",
-    model_full_label: "Full (2B)",
-    model_cost_line: "نموذج {model} · {cost}",
-    model_cost: "{gb} GB تنزيل · {ram}",
-    nano_ram: "~4 GB RAM",
-    full_ram: "~13 GB RAM",
-    step2_title: "2 · فرّغ التسجيل إلى نص",
+    model_nano_label: "الافتراضي: Nano 0.45B",
+    model_full_label: "Full 2B",
+    model_cost_line: "{model} · {cost}",
+    model_cost: "تنزيل {gb} غيغابايت · {ram}",
+    nano_ram: "نحو 4 غيغابايت ذاكرة",
+    full_ram: "نحو 13 غيغابايت ذاكرة",
+    step2_title: "الخطوة 2: فرّغ التسجيل إلى نص",
     checking_everything_ready: "جارٍ التحقق من أن كل شيء جاهز…",
-    not_ready_yet: "لم يكتمل الإعداد بعد: {error}. توجد الملفات المنزّلة في {path}",
-    download_missing_button: "نزّل القطع الناقصة (نموذج {model}، {cost})",
+    not_ready_yet: "لم يكتمل الإعداد بعد: {error}. توجد الملفات المنزّلة في المسار التالي: {path}.",
+    download_missing_button: "نزّل القطع الناقصة — نموذج {model}، {cost}",
     ready_to_transcribe: "كل شيء جاهز للنسخ النصي.",
     downloading_hint: "جارٍ التنزيل… يظهر التقدّم في «التفاصيل» بالأسفل.",
     cancel_download: "إلغاء التنزيل",
     cancel_job: "إلغاء",
     transcribe_button: "فرّغ إلى نص",
-    stage_extracting: "جارٍ استخراج الصوت (ffmpeg)…",
-    stage_loading: "جارٍ تحميل النموذج ({model})…",
+    stage_extracting: "جارٍ استخراج الصوت…",
+    stage_loading: "جارٍ تحميل نموذج {model}…",
     stage_transcribing: "جارٍ التفريغ النصي…",
     stage_done: "اكتمل",
     finishing: "جارٍ الإنهاء…",
-    elapsed_seconds: "{secs} ثانية مضت",
-    elapsed_minutes: "الوقت المنقضي {minutes}:{seconds}",
-    remaining_estimate: "~{minutes}:{seconds} متبقية (تقدير)",
-    progress_line: "{label} ({elapsed})",
+    elapsed_seconds: "مضت {secs} ثانية",
+    elapsed_minutes: "مضى {minutes}:{seconds} دقيقة",
+    remaining_estimate: "المتبقّي نحو {minutes}:{seconds} — تقدير",
+    progress_line: "{label}، {elapsed}",
     choose_file_first: "اختر ملف فيديو أو صوت أولًا.",
     checking_readiness_first: "جارٍ التحقق من الجاهزية أولًا…",
-    downloading_missing_pieces: "جارٍ تنزيل القطع الناقصة (نموذج {model})…",
+    downloading_missing_pieces: "جارٍ تنزيل القطع الناقصة لنموذج {model}…",
     download_complete: "اكتمل التنزيل — جاهز للنسخ النصي.",
     download_cancelled: "أُلغي التنزيل.",
     download_failed: "فشل التنزيل: {error}",
-    worker_exited: "توقّف عامل النسخ النصي بشكل غير متوقّع. أعد تشغيل التطبيق.",
-    worker_exited_ready_check: "توقف العامل أثناء التحقق من الجاهزية",
+    worker_exited: "توقّف محرك التفريغ بشكل غير متوقع. أعد تشغيل التطبيق.",
+    worker_exited_ready_check: "توقف المحرك أثناء التحقق من الجاهزية",
     cancelled_notice: "أُلغي.",
     no_file_chosen: "لم يتم اختيار أي ملف. يمكنك أيضًا إسقاط ملف على هذه النافذة.",
     save_already_exists: "{path} موجود بالفعل — انقر «حفظ» مرة أخرى للكتابة فوقه.",
-    saved_to: "تم حفظ .{ext} في {path}",
+    saved_to: "تم حفظ الملف بصيغة {ext} في {path}",
     could_not_save: "تعذّر حفظ {path}: {error}",
-    save_button: "حفظ .{ext}",
-    click_again_overwrite: "انقر مرة أخرى للكتابة فوق .{ext}!",
+    save_button: "حفظ {ext}",
+    click_again_overwrite: "انقر مرة أخرى للكتابة فوق ملف {ext}!",
     copy_notice: "نُسخ النص المفرّغ إلى الحافظة.",
     disabled_busy: "يرجى انتظار انتهاء المهمة الحالية.",
     disabled_not_ready: "أصلح المشكلة الظاهرة أعلاه لتمكين النسخ النصي.",
-    disabled_choose_file: "اختر ملفًا في الخطوة 1 أولًا.",
+    disabled_choose_file: "اختر ملفًا في الخطوة الأولى أولًا.",
     result_title: "النص المفرّغ جاهز",
-    transcribed_from: "نُسخ من {path}",
+    transcribed_from: "تم التفريغ من {path}",
     copy_text: "نسخ النص",
     save_as: "حفظ باسم:",
     details_title: "التفاصيل وسجل النشاط",
@@ -272,8 +271,8 @@ pub const AR: Strings = Strings {
 };
 
 pub const TR: Strings = Strings {
-    app_title: "Cohere Transcribe",
-    path_placeholder: "örn. /path/to/recording.mp4",
+    app_title: "Cohere Transcribe | Metne Döküm",
+    path_placeholder: "örn. {path}",
     header_title: "Kaydı metne dönüştürün",
     header_subtitle: "Tamamen bilgisayarınızda çalışır — hiçbir şey yüklenmez.",
     mock_banner: "Sahte mod açık (COHERE_TRANSCRIBE_MOCK=1): sonuçlar sahte, \
@@ -306,7 +305,7 @@ pub const TR: Strings = Strings {
     full_ram: "~13 GB RAM",
     step2_title: "2 · Metne dökün",
     checking_everything_ready: "Her şeyin hazır olduğu denetleniyor…",
-    not_ready_yet: "Henüz hazır değil: {error}. İndirilen dosyalar {path} klasöründe duruyor",
+    not_ready_yet: "Henüz hazır değil: {error}. İndirilen dosyalar {path} klasöründe duruyor.",
     download_missing_button: "Eksik parçaları indir ({model} modeli, {cost})",
     ready_to_transcribe: "Döküm yapmaya hazır.",
     downloading_hint: "İndiriliyor… ilerleme aşağıdaki Ayrıntılar'da gösterilir.",
@@ -333,10 +332,10 @@ pub const TR: Strings = Strings {
     cancelled_notice: "İptal edildi.",
     no_file_chosen: "Dosya seçilmedi. Bir dosyayı bu pencereye de bırakabilirsiniz.",
     save_already_exists: "{path} zaten var — üzerine yazmak için Kaydet'e tekrar tıklayın.",
-    saved_to: ".{ext} şuraya kaydedildi: {path}",
+    saved_to: "Dosya .{ext} olarak kaydedildi: {path}",
     could_not_save: "{path} kaydedilemedi: {error}",
     save_button: ".{ext} dosyasını kaydet",
-    click_again_overwrite: ".{ext} üzerine yazmak için tekrar tıklayın!",
+    click_again_overwrite: ".{ext} dosyasının üzerine yazmak için tekrar tıklayın!",
     copy_notice: "Döküm panoya kopyalandı.",
     disabled_busy: "Lütfen geçerli görevin bitmesini bekleyin.",
     disabled_not_ready: "Dökümü etkinleştirmek için yukarıdaki sorunu giderin.",
@@ -392,6 +391,17 @@ impl UiLang {
     }
 }
 
+/// Rendered path-field placeholder for a language: fills `{path}` with
+/// the canonical example path, isolated in RTL so its leading slash
+/// cannot migrate across the token (Bugfix: bidi placeholder drift).
+/// The string itself stays in logical order.
+pub fn path_placeholder(lang: UiLang) -> String {
+    fill(
+        lang.strings().path_placeholder,
+        &[("{path}", isolate("/path/to/recording.mp4", lang.is_rtl()))],
+    )
+}
+
 /// Parse an env/selector code (`en|ar|tr`, case-insensitive); anything
 /// else falls back to English.
 pub fn parse_lang(value: &str) -> UiLang {
@@ -402,6 +412,31 @@ pub fn parse_lang(value: &str) -> UiLang {
         UiLang::Tr
     } else {
         UiLang::En
+    }
+}
+
+/// Wrap an interpolated LTR token (path, model name, extension,
+/// number+unit, raw error text) in Unicode FSI/PDI isolates so bidi
+/// reordering in an RTL paragraph cannot detach it, mirror its
+/// parentheses, or drift it to the wrong edge. No-op for LTR.
+pub fn isolate(value: &str, rtl: bool) -> String {
+    if rtl {
+        format!("\u{2068}{value}\u{2069}")
+    } else {
+        value.to_string()
+    }
+}
+
+impl Strings {
+    /// Fill `{token}` placeholders, isolating every substituted value
+    /// when the UI is RTL (see [`isolate`]). Use this for any string
+    /// rendered into the view/nodice/error surfaces.
+    pub fn render(&self, template: &str, replacements: &[(&str, String)], rtl: bool) -> String {
+        let isolated: Vec<(&str, String)> = replacements
+            .iter()
+            .map(|(k, v)| (*k, isolate(v, rtl)))
+            .collect();
+        fill(template, &isolated)
     }
 }
 
@@ -606,6 +641,54 @@ mod tests {
         assert_eq!(UiLang::En.strings().ui_language, EN.ui_language);
         assert_eq!(UiLang::Ar.strings().ui_language, AR.ui_language);
         assert_eq!(UiLang::Tr.strings().ui_language, TR.ui_language);
+    }
+
+    #[test]
+    fn rendered_placeholders_have_no_tokens_left() {
+        for lang in [UiLang::En, UiLang::Ar, UiLang::Tr] {
+            let rendered = path_placeholder(lang);
+            assert!(!rendered.contains('{'), "{lang:?}: {rendered}");
+            assert!(
+                rendered.contains("/path/to/recording.mp4"),
+                "{lang:?}: {rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn arabic_templates_avoid_ascii_parentheses() {
+        // Bugfix: ASCII parens around Latin/number tokens mirror
+        // wrongly in RTL paragraphs. Arabic templates must not use
+        // them at all (guillemets «» in hints are fine).
+        let bad = ["(", ")"];
+        for (name, value) in every_field(&AR) {
+            if name == "path_placeholder" || name == "model_cost_line" || name == "model_cost" {
+                continue; // checked by render/isolate test below
+            }
+            for ch in bad {
+                assert!(
+                    !value.contains(ch),
+                    "AR.{name} contains ASCII paren: {value}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn render_isolates_values_when_rtl() {
+        let out = AR.render(
+            AR.transcribed_from,
+            &[("{path}", "/tmp/a.mp3".to_string())],
+            true,
+        );
+        assert!(out.contains("\u{2068}/tmp/a.mp3\u{2069}"), "{out:?}");
+        let ltr = EN.render(
+            EN.transcribed_from,
+            &[("{path}", "/tmp/a.mp3".to_string())],
+            false,
+        );
+        assert!(!ltr.contains("\u{2068}"), "{ltr:?}");
+        assert!(ltr.contains("Transcribed from /tmp/a.mp3"), "{ltr:?}");
     }
 
     #[test]

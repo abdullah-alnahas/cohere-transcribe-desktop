@@ -91,8 +91,12 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
-                let path_input =
-                    cx.new(|cx| text_input::PathTextInput::new(ui_strings.path_placeholder, cx));
+                let path_input = cx.new(|cx| {
+                    text_input::PathTextInput::new(
+                        i18n::path_placeholder(i18n::UiLang::from_env()),
+                        cx,
+                    )
+                });
                 // Focus the path field on open (the input example does
                 // the same after `open_window` resolves; here the
                 // builder closure already has the window).

@@ -126,7 +126,9 @@ impl Transcriber for CliTranscriber {
         let transcript = parse_cli_output(&out.stdout, req.model, req.word_timestamps)?;
         if transcript.text.is_empty() {
             return Err(TranscribeError::InvalidOutput(
-                "backend exited successfully but produced no transcript text".to_string(),
+                "no speech detected: the model produced no transcript text \
+                 (the file may contain no speech, or only music/tones)"
+                    .to_string(),
             ));
         }
         emit(JobEvent::Stage(Stage::Done));

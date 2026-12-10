@@ -81,7 +81,12 @@ impl MediaPreparer for FfmpegMediaPreparer {
             "-y".into(),
             "-hide_banner".into(),
             "-loglevel".into(),
-            "warning".into(),
+            // "info", not "warning": the Spec 11 remaining-time estimate
+            // is derived from ffmpeg's info-level `Duration:` header
+            // line, which "warning" would suppress (Bugfix 2026-12-10:
+            // ETA never appeared in real runs). The extra info-level
+            // lines are fine — the GUI log ring caps stored lines.
+            "info".into(),
             "-i".into(),
             src.as_os_str().to_os_string(),
             "-vn".into(),

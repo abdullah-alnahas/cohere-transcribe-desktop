@@ -253,8 +253,10 @@ fn cli_empty_stdout_is_invalid_output() {
             &mut |_| {},
         )
         .unwrap_err();
+    // The message must tell the user what likely happened (no speech in
+    // the file), not just that the backend produced nothing.
     assert!(
-        matches!(err, TranscribeError::InvalidOutput(_)),
+        matches!(err, TranscribeError::InvalidOutput(ref m) if m.contains("no speech detected")),
         "got {err:?}"
     );
 }
@@ -367,6 +369,49 @@ fn ffmpeg_preparer_builds_expected_argv_and_creates_wav() {
         );
     }
     assert_eq!(argv.last().unwrap(), &dst.to_string_lossy().to_string());
+}
+
+#[test]
+fn ffmpeg_preparer_requests_info_loglevel_and_forwards_duration() {
+    // Regression (Bugfix 2026-12-10, click-through): with `-loglevel
+    // warning` ffmpeg suppresses its info-level `Duration:` header, so
+    // the GUI never learned the media length and the Spec 11 remaining-
+    // time estimate never appeared in real runs. The preparer must ask
+    // for "info" and forward the Duration line as a Log event.
+    let tmp = tempfile::tempdir().unwrap();
+    let argv_file = tmp.path().join("ffmpeg-argv.txt");
+    let stub = tmp.path().join("fake-ffmpeg");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\necho '  Duration: 00:00:30.02, start: 0.000000, bitrate: 64 kb/s' >&2\nfor last; do :; done\nprintf 'wav-bytes' > \"$last\"\n",
+        argv_file.display()
+    );
+    write_executable(&stub, &script);
+    let prep = FfmpegMediaPreparer::new(stub);
+    let dst = tmp.path().join("audio.wav");
+    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<JobEvent>::new()));
+    let events_sink = events.clone();
+    prep.prepare(
+        Path::new("movie.mkv"),
+        &dst,
+        &CancelToken::new(),
+        &mut move |ev| events_sink.lock().unwrap().push(ev),
+    )
+    .unwrap();
+    let argv = read_argv(&argv_file);
+    let level_at = argv
+        .iter()
+        .position(|a| a == "-loglevel")
+        .expect("-loglevel missing from ffmpeg argv");
+    assert_eq!(
+        argv.get(level_at + 1).map(String::as_str),
+        Some("info"),
+        "argv: {argv:?}"
+    );
+    let events = events.lock().unwrap();
+    let saw_duration = events
+        .iter()
+        .any(|ev| matches!(ev, JobEvent::Log(line) if line.contains("Duration: 00:00:30.02")));
+    assert!(saw_duration, "events: {events:?}");
 }
 
 #[test]

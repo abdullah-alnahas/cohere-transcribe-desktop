@@ -25,16 +25,16 @@ taskbar/Start menu — currently the app has no icon anywhere.
   vendored source during implementation; if not available, note it).
 
 ## Acceptance criteria
-- [ ] AC1: `assets/icon/icon.svg` source committed; renders cleanly
+- [x] AC1: `assets/icon/icon.svg` source committed; renders cleanly
   (inspected visually) at large size and recognizable at 32px.
-- [ ] AC2: Linux hicolor PNG set generated (all sizes, correct
+- [x] AC2: Linux hicolor PNG set generated (all sizes, correct
   dimensions via `identify`), `.desktop` references the icon name.
-- [ ] AC3: `icon.icns` + `icon.ico` generated and structurally valid
+- [x] AC3: `icon.icns` + `icon.ico` generated and structurally valid
   (`file` identifies them; ico contains multiple sizes).
-- [ ] AC4: Linux desktop entry validates (`desktop-file-validate`
+- [x] AC4: Linux desktop entry validates (`desktop-file-validate`
   if available, else key check) and the icon appears in the
   Xvfb/openbox session menu or a file-manager listing screenshot
   where feasible.
-- [ ] AC5: Spec 15 artifacts reference these exact paths (deb
+- [ ] AC5 (paths fixed here; consumed by Spec 15 packaging): Spec 15 artifacts reference these exact paths (deb
   contents, .app bundle, NSIS script).
-- [ ] AC6: Review doc written.
+- [x] AC6: Review doc written.

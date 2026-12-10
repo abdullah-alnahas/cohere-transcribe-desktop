@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Cohere Transcribe app icon: warm cream tile + amber sound-wave bars.
+       Palette matches the UI theme (app.rs): CREAM #FAF4EA, BORDER #E3D5BE,
+       AMBER #B45309. Bars: 5 rounded rects, width 34, gap 22, centred. -->
+  <rect x="8" y="8" width="496" height="496" rx="112" fill="#FAF4EA" stroke="#E3D5BE" stroke-width="8"/>
+  <rect x="127" y="196" width="34" height="120" rx="17" fill="#B45309"/>
+  <rect x="183" y="146" width="34" height="220" rx="17" fill="#B45309"/>
+  <rect x="239" y="96" width="34" height="320" rx="17" fill="#B45309"/>
+  <rect x="295" y="156" width="34" height="200" rx="17" fill="#B45309"/>
+  <rect x="351" y="186" width="34" height="140" rx="17" fill="#B45309"/>
+</svg>

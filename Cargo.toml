@@ -9,7 +9,7 @@ license = "Apache-2.0"
 # GUI deps are optional so the library builds headless (`--no-default-features`)
 # for servers/CI; the desktop binary requires the `gui` feature (Spec 2).
 default = ["gui"]
-gui = ["dep:gpui", "dep:gpui_platform", "dep:rfd"]
+gui = ["dep:gpui", "dep:gpui_platform", "dep:rfd", "dep:image"]
 
 [[bin]]
 name = "cohere-transcribe-desktop"
@@ -19,6 +19,8 @@ required-features = ["gui"]
 gpui = { version = "0.3", optional = true }
 gpui_platform = { version = "0.3", optional = true, default-features = false, features = ["font-kit", "wayland", "x11"] }
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"], optional = true }
+# Spec 14: decode the embedded PNG for WindowOptions.icon (gpui wants a decoded RgbaImage).
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 rustybuzz = "0.20.1"
 sha2 = "0.11.3"
 tempfile = "3"

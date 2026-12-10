@@ -19,6 +19,9 @@ use gpui::{
 use gpui_platform::application;
 
 use app::{TranscribeView, FONT_FILES};
+
+/// Spec 14 master icon (512x512 PNG, assets/icon/icon.png).
+static ICON_PNG: &[u8] = include_bytes!("../assets/icon/icon.png");
 use text_input::{
     Backspace, Copy, Cut, Delete, End, Home, Left, Paste, Right, SelectAll, SelectLeft, SelectRight,
 };
@@ -64,6 +67,12 @@ fn main() {
         // match its initial copy; switching language in Options updates
         // the placeholder via the view.
         let ui_strings = i18n::UiLang::from_env().strings();
+        // Spec 14: window icon from the embedded master PNG (gpui wants a
+        // decoded RGBA image). Non-fatal: on failure the window keeps the
+        // platform default icon.
+        let window_icon = image::load_from_memory(ICON_PNG)
+            .ok()
+            .map(|img| std::sync::Arc::new(img.into_rgba8()));
         let bounds = Bounds::centered(None, size(px(780.), px(700.)), cx);
         cx.open_window(
             WindowOptions {
@@ -78,6 +87,7 @@ fn main() {
                 // no server-side frame to rely on, so the egui-era
                 // default left the window with no grab bar at all.
                 window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
+                icon: window_icon,
                 ..Default::default()
             },
             |window, cx| {

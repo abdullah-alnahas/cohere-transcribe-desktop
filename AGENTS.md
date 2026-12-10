@@ -163,7 +163,7 @@ Read the full protocol documentation in `codev/protocols/`.
 
 ## Headless GUI testing
 
-Bare Xvfb has no window manager, so egui windows stay 1×1 stubs and synthetic input never lands; no X11 WM is installed here (mutter is Wayland-only), so real click-through needs `sudo apt install openbox` first. Until then use headless logic/cmap tests + ImageMagick renders of displayed strings — details in `codev/resources/gui-clickthrough.md`.
+GUI work uses gpui 0.3.0 on nightly — read `GPUI.md` (repo root) before touching gpui code or tests; it pins versions, documents the patterns/harness used here, and has the update procedure for future gpui bumps. For click-through verification run Xvfb :99 + openbox and ALWAYS launch with `env -u WAYLAND_DISPLAY` (the agent shell leaks the user's Wayland session, which silently captures the window) — full recipe in `codev/resources/gui-clickthrough.md`.
 
 ## End-of-session ratchet (Spec 4)
 

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Cohere Transcribe
+Comment=Transcribe audio and video locally with Cohere Transcribe
+Exec=cohere-transcribe-desktop %F
+Icon=cohere-transcribe-desktop
+Terminal=false
+Categories=AudioVideo;Audio;
+MimeType=audio/*;video/*
+StartupWMClass=cohere-transcribe-desktop

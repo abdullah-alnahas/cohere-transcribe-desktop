@@ -1,0 +1,66 @@
+# Release builds on tag `v*` (Spec 15): Linux .deb/tarball/AppImage,
+# macOS .app zip, Windows installer zip + NSIS setup. All artifacts are
+# attached to the GitHub Release for the tag.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: System dependencies (gpui X11/Wayland runtime + link libs)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libwayland-dev libx11-dev libxcb1-dev libxkbcommon0 libxkbcommon-x11-0 ffmpeg
+      - name: Install cargo-deb
+        run: cargo install cargo-deb --locked
+      - name: Build release binary
+        run: cargo build --release
+      - name: Build .deb
+        run: cargo deb --no-build
+      - name: Build tarball
+        run: packaging/linux/build-tarball.sh
+      - name: Build AppImage
+        run: packaging/linux/build-appimage.sh
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            target/debian/*.deb
+            dist/*.tar.gz
+            dist/*.AppImage
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Assemble .app bundle
+        run: packaging/macos/build-app.sh
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Cohere Transcribe-macos.zip
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install NSIS
+        run: choco install nsis -y
+      - name: Build installer + zip
+        shell: pwsh
+        run: packaging/windows/build-windows.ps1
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/cohere-transcribe-windows.zip
+            dist/cohere-transcribe-desktop-setup.exe

@@ -19,3 +19,4 @@ dist/
 # Rust / runtime artifacts
 target/
 .cache-cohere-transcribe-desktop/
+

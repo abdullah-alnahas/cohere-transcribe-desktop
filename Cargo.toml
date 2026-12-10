@@ -52,3 +52,25 @@ proptest = { path = "vendor/proptest" }
 
 [profile.release]
 lto = "thin"
+
+# Packaging metadata for `cargo deb` (Spec 15). Runtime deps: ffmpeg is
+# probed on PATH at startup; xkbcommon/fontconfig are gpui runtime libs.
+[package.metadata.deb]
+maintainer = "cohere-transcribe-desktop contributors"
+copyright = "2026, cohere-transcribe-desktop contributors"
+depends = "$auto, ffmpeg, libxkbcommon0, libxkbcommon-x11-0, fontconfig"
+section = "sound"
+extended-description = "Local transcription desktop app (Cohere Transcribe, runs fully offline after first-run model download). Pick a video or audio file; the transcript is shown in the app and can be saved as .txt/.srt/.vtt. Requires ffmpeg on PATH."
+assets = [
+    ["target/release/cohere-transcribe-desktop", "usr/bin/", "755"],
+    ["assets/icon/cohere-transcribe-desktop.desktop", "usr/share/applications/", "644"],
+    ["assets/icon/hicolor/16x16/apps/cohere-transcribe-desktop.png", "usr/share/icons/hicolor/16x16/apps/", "644"],
+    ["assets/icon/hicolor/32x32/apps/cohere-transcribe-desktop.png", "usr/share/icons/hicolor/32x32/apps/", "644"],
+    ["assets/icon/hicolor/48x48/apps/cohere-transcribe-desktop.png", "usr/share/icons/hicolor/48x48/apps/", "644"],
+    ["assets/icon/hicolor/64x64/apps/cohere-transcribe-desktop.png", "usr/share/icons/hicolor/64x64/apps/", "644"],
+    ["assets/icon/hicolor/128x128/apps/cohere-transcribe-desktop.png", "usr/share/icons/hicolor/128x128/apps/", "644"],
+    ["assets/icon/hicolor/256x256/apps/cohere-transcribe-desktop.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+    ["assets/icon/hicolor/512x512/apps/cohere-transcribe-desktop.png", "usr/share/icons/hicolor/512x512/apps/", "644"],
+    ["assets/fonts/OFL-ReadexPro.txt", "usr/share/doc/cohere-transcribe-desktop/licenses/", "644"],
+    ["assets/fonts/OFL-IBMPlexSansArabic.txt", "usr/share/doc/cohere-transcribe-desktop/licenses/", "644"],
+]

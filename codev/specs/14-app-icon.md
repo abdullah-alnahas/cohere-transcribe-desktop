@@ -35,6 +35,6 @@ taskbar/Start menu — currently the app has no icon anywhere.
   if available, else key check) and the icon appears in the
   Xvfb/openbox session menu or a file-manager listing screenshot
   where feasible.
-- [ ] AC5 (paths fixed here; consumed by Spec 15 packaging): Spec 15 artifacts reference these exact paths (deb
+- [x] AC5 (paths fixed here; consumed by Spec 15 packaging — done in Spec 15: deb assets, AppDir, macOS bundle, NSIS all reference assets/icon/ paths): Spec 15 artifacts reference these exact paths (deb
   contents, .app bundle, NSIS script).
 - [x] AC6: Review doc written.

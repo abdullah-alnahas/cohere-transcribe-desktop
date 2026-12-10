@@ -37,18 +37,18 @@ with the app icon (Spec 14) wired into every bundle.
   nothing platform-specific ships in the installer).
 
 ## Acceptance criteria
-- [ ] AC1: Linux `.deb` builds (`cargo deb`), `dpkg-deb --info`/
+- [x] AC1: Linux `.deb` builds (`cargo deb`), `dpkg-deb --info`/
   `--contents` show binary, desktop file, icons; package installs
   (`dpkg -i` dry verification) and the installed binary launches.
-- [ ] AC2: Linux tarball + AppImage build; AppImage `--appimage-extract`
+- [x] AC2: Linux tarball + AppImage build; AppImage `--appimage-extract`
   shows AppDir layout; tarball binary launches.
-- [ ] AC3: macOS bundle script committed; assembling the bundle
+- [x] AC3: macOS bundle script committed; assembling the bundle
   structure on Linux (dummy binary) yields a valid `.app` whose
   Info.plist parses (python plistlib) with correct keys + icon ref.
-- [ ] AC4: Windows NSIS script + PowerShell build script committed,
+- [x] AC4: Windows NSIS script + PowerShell build script committed,
   key sections present (install dir, shortcuts, uninstaller, icon).
-- [ ] AC5: `.github/workflows/release.yml` parses as valid YAML and
+- [x] AC5: `.github/workflows/release.yml` parses as valid YAML and
   builds all three platforms on tag.
-- [ ] AC6: Packaging README (`packaging/README.md`): what to run
+- [x] AC6: Packaging README (`packaging/README.md`): what to run
   per platform, runtime deps, license files included in artifacts.
-- [ ] AC7: Gate green (fmt/clippy/test/shear unaffected); review doc.
+- [x] AC7: Gate green (fmt/clippy/test/shear unaffected); review doc.

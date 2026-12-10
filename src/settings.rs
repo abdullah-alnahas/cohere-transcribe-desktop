@@ -15,8 +15,24 @@ use cohere_transcribe_desktop::domain::{ModelSize, TranscriptMode};
 
 use crate::i18n::UiLang;
 
-/// The five persisted choices (Spec 18). Theme/window state are later
-/// specs and deliberately absent here.
+/// Appearance (Spec 20): light is the historical default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Theme {
+    #[default]
+    Light,
+    Dark,
+}
+
+impl Theme {
+    pub fn code(self) -> &'static str {
+        match self {
+            Theme::Light => "light",
+            Theme::Dark => "dark",
+        }
+    }
+}
+
+/// The persisted choices (Specs 18 + 20).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub ui_lang: Option<UiLang>,
@@ -25,6 +41,7 @@ pub struct Settings {
     pub lang_code: Option<String>,
     pub mode: Option<TranscriptMode>,
     pub word_timestamps: Option<bool>,
+    pub theme: Option<Theme>,
 }
 
 impl Settings {
@@ -62,6 +79,13 @@ impl Settings {
                         _ => None,
                     };
                 }
+                "theme" => {
+                    s.theme = match value.to_ascii_lowercase().as_str() {
+                        "light" => Some(Theme::Light),
+                        "dark" => Some(Theme::Dark),
+                        _ => None,
+                    };
+                }
                 "word_timestamps" => {
                     s.word_timestamps = match value {
                         "true" | "1" => Some(true),
@@ -96,6 +120,9 @@ impl Settings {
         }
         if let Some(wt) = self.word_timestamps {
             out.push_str(&format!("word_timestamps={wt}\n"));
+        }
+        if let Some(theme) = self.theme {
+            out.push_str(&format!("theme={}\n", theme.code()));
         }
         out
     }
@@ -157,6 +184,7 @@ mod tests {
             lang_code: Some("de".to_string()),
             mode: Some(TranscriptMode::Clean),
             word_timestamps: Some(true),
+            theme: Some(Theme::Dark),
         };
         assert_eq!(Settings::parse(&s.render()), s);
     }
@@ -173,12 +201,13 @@ mod tests {
     #[test]
     fn unknown_keys_and_values_are_unset() {
         let s = Settings::parse(
-            "ui_lang=xx\nmodel=huge\nmode=fancy\nword_timestamps=maybe\nfuture_key=1\nlang=fr\n",
+            "ui_lang=xx\nmodel=huge\nmode=fancy\nword_timestamps=maybe\ntheme=neon\nfuture_key=1\nlang=fr\n",
         );
         assert_eq!(s.ui_lang, None);
         assert_eq!(s.model, None);
         assert_eq!(s.mode, None);
         assert_eq!(s.word_timestamps, None);
+        assert_eq!(s.theme, None);
         assert_eq!(s.lang_code.as_deref(), Some("fr"));
     }
 
@@ -192,6 +221,7 @@ mod tests {
             lang_code: Some("auto".to_string()),
             mode: Some(TranscriptMode::Verbatim),
             word_timestamps: Some(false),
+            theme: Some(Theme::Light),
         };
         s.save(&path);
         assert_eq!(Settings::load(&path), s);

@@ -22,6 +22,8 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::app::{dark_mode, tone_amber_tint, tone_border, tone_card, tone_ink};
+
 actions!(
     text_input,
     [
@@ -40,14 +42,13 @@ actions!(
     ]
 );
 
-/// Palette-local copies of the app's warm-light colours (Spec 3): white
-/// field on the card ground, sand border, muted placeholder, amber
-/// caret/selection to match the egui theme's text selection fill.
-const FIELD_BG: u32 = 0xFFFFFF;
-const FIELD_BORDER: u32 = 0xE3D5BE;
-const FIELD_TEXT: u32 = 0x292018;
+/// Caret stays brand amber in both themes (Spec 20); field colours
+/// come from the app palette tones so the input follows Light/Dark.
 const CARET: u32 = 0xB45309;
-const SELECTION_TINT: u32 = 0xF3D9B8;
+
+fn pack(c: [u8; 3]) -> u32 {
+    (u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2])
+}
 
 pub struct PathTextInput {
     focus_handle: FocusHandle,
@@ -608,10 +609,14 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            // Muted placeholder (PLACEHOLDER 0x6F5F4C as HSLA, faded).
+            // Muted placeholder, theme-aware lightness (Spec 20).
             (
                 input.placeholder.clone(),
-                gpui::hsla(0.09, 0.18, 0.37, 0.65),
+                if dark_mode() {
+                    gpui::hsla(0.09, 0.25, 0.72, 0.8)
+                } else {
+                    gpui::hsla(0.09, 0.18, 0.37, 0.65)
+                },
             )
         } else {
             (content, style.color)
@@ -682,7 +687,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgb(SELECTION_TINT).opacity(0.8),
+                    rgb(pack(tone_amber_tint())).opacity(0.8),
                 )),
                 None,
             )
@@ -764,14 +769,14 @@ impl Render for PathTextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .bg(rgb(FIELD_BG))
+            .bg(rgb(pack(tone_card())))
             .border_1()
-            .border_color(rgb(FIELD_BORDER))
+            .border_color(rgb(pack(tone_border())))
             .rounded(px(10.))
             .when(self.disabled, |this| this.opacity(0.55))
             .line_height(px(22.))
             .text_size(px(15.))
-            .text_color(rgb(FIELD_TEXT))
+            .text_color(rgb(pack(tone_ink())))
             .child(TextElement { input: cx.entity() })
     }
 }

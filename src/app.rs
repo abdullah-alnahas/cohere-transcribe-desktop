@@ -22,7 +22,7 @@ use gpui::{
     SharedString, Stateful, Subscription, Window,
 };
 
-use crate::settings::{settings_path, Settings};
+use crate::settings::{settings_path, Settings, Theme};
 use cohere_transcribe_desktop::cli::CliTranscriber;
 use cohere_transcribe_desktop::domain::{
     CancelToken, Capabilities, JobId, Language, MediaPreparer, ModelSize, Stage, TranscribeError,
@@ -72,6 +72,112 @@ pub const BORDER: [u8; 3] = [0xE3, 0xD5, 0xBE];
 pub const ERROR_TEXT: [u8; 3] = [0xB3, 0x26, 0x1E];
 pub const OK_TEXT: [u8; 3] = [0x27, 0x63, 0x2A];
 pub const WHITE: [u8; 3] = [0xFF, 0xFF, 0xFF];
+
+// Dark palette (Spec 20): warm dark brown, brand-consistent. Brand
+// amber + white are theme-invariant (their AA pairing is unchanged).
+pub const DARK_CREAM: [u8; 3] = [0x17, 0x14, 0x10];
+pub const DARK_CARD: [u8; 3] = [0x26, 0x21, 0x1A];
+pub const DARK_CARD_HOVER: [u8; 3] = [0x2F, 0x2A, 0x21];
+pub const DARK_AMBER_TINT: [u8; 3] = [0x4A, 0x35, 0x20];
+pub const DARK_AMBER_DARK: [u8; 3] = [0xE8, 0xA3, 0x4C];
+pub const DARK_TITLEBAR: [u8; 3] = [0x10, 0x0D, 0x0A];
+pub const DARK_INK: [u8; 3] = [0xF2, 0xE8, 0xD5];
+pub const DARK_MUTED: [u8; 3] = [0xC9, 0xB9, 0x9B];
+pub const DARK_BORDER: [u8; 3] = [0x4A, 0x40, 0x33];
+pub const DARK_ERROR_TEXT: [u8; 3] = [0xFF, 0x9D, 0x8A];
+pub const DARK_OK_TEXT: [u8; 3] = [0x8F, 0xD6, 0x94];
+
+/// Active theme (Spec 20 seam): set only by the view (construction +
+/// Appearance toggle); read by the `tone_*` accessors. Unit tests
+/// assert dark contrast from the `DARK_*` consts directly and never
+/// mutate this.
+static DARK_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn dark_mode() -> bool {
+    DARK_MODE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn set_dark_mode(dark: bool) {
+    DARK_MODE.store(dark, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn tone_cream() -> [u8; 3] {
+    if DARK_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        DARK_CREAM
+    } else {
+        CREAM
+    }
+}
+pub(crate) fn tone_card() -> [u8; 3] {
+    if DARK_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        DARK_CARD
+    } else {
+        CARD
+    }
+}
+fn tone_card_hover() -> [u8; 3] {
+    if DARK_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        DARK_CARD_HOVER
+    } else {
+        CARD_HOVER
+    }
+}
+pub(crate) fn tone_amber_tint() -> [u8; 3] {
+    if DARK_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        DARK_AMBER_TINT
+    } else {
+        AMBER_TINT
+    }
+}
+fn tone_amber_dark() -> [u8; 3] {
+    if DARK_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        DARK_AMBER_DARK
+    } else {
+        AMBER_DARK
+    }
+}
+fn tone_titlebar() -> [u8; 3] {
+    if DARK_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        DARK_TITLEBAR
+    } else {
+        TITLEBAR
+    }
+}
+pub(crate) fn tone_ink() -> [u8; 3] {
+    if DARK_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        DARK_INK
+    } else {
+        INK
+    }
+}
+fn tone_muted() -> [u8; 3] {
+    if DARK_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        DARK_MUTED
+    } else {
+        MUTED
+    }
+}
+pub(crate) fn tone_border() -> [u8; 3] {
+    if DARK_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        DARK_BORDER
+    } else {
+        BORDER
+    }
+}
+fn tone_error_text() -> [u8; 3] {
+    if DARK_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        DARK_ERROR_TEXT
+    } else {
+        ERROR_TEXT
+    }
+}
+fn tone_ok_text() -> [u8; 3] {
+    if DARK_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        DARK_OK_TEXT
+    } else {
+        OK_TEXT
+    }
+}
 
 /// gpui colour for an `[u8; 3]` RGB triplet.
 fn col(c: [u8; 3]) -> Rgba {
@@ -248,6 +354,8 @@ pub struct TranscribeView {
     ui_lang: UiLang,
     mode: TranscriptMode,
     word_timestamps: bool,
+    /// Active appearance (Spec 20); mirrored into `DARK_MODE`.
+    theme: Theme,
     capabilities: Capabilities,
 
     state: RunState,
@@ -339,6 +447,8 @@ impl TranscribeView {
         debug_assert!(contrast_ratio(INK, CREAM) >= 4.5);
         debug_assert!(contrast_ratio(MUTED, CREAM) >= 4.5);
         debug_assert!(contrast_ratio(WHITE, AMBER) >= 4.5);
+        debug_assert!(contrast_ratio(DARK_INK, DARK_CREAM) >= 4.5);
+        debug_assert!(contrast_ratio(DARK_MUTED, DARK_CREAM) >= 4.5);
         let store = ModelStore::new();
         let mock_mode = std::env::var("COHERE_TRANSCRIBE_MOCK").is_ok_and(|v| v == "1");
         // Screenshot/demo aid (Spec 10 AC3): override the mock transcript
@@ -414,6 +524,7 @@ impl TranscribeView {
                 .unwrap_or(UiLang::En),
             mode: persisted.mode.unwrap_or_default(),
             word_timestamps: persisted.word_timestamps.unwrap_or(false),
+            theme: persisted.theme.unwrap_or_default(),
             capabilities: Capabilities::default(),
             state: RunState::Idle,
             next_job_id: 0,
@@ -455,6 +566,7 @@ impl TranscribeView {
             tick: 0,
             _quit_subscription: quit_subscription,
         };
+        set_dark_mode(view.theme == Theme::Dark);
         let placeholder = crate::i18n::path_placeholder(view.ui_lang);
         view.path_input
             .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
@@ -497,6 +609,7 @@ impl TranscribeView {
             lang_code: Some(self.lang_code.clone()),
             mode: Some(self.mode),
             word_timestamps: Some(self.word_timestamps),
+            theme: Some(self.theme),
         };
         settings.save(&self.settings_file);
     }
@@ -1105,20 +1218,20 @@ impl TranscribeView {
                 div()
                     .text_size(px(22.))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(col(INK))
+                    .text_color(col(tone_ink()))
                     .when(rtl, |this| this.w_full().text_right())
                     .child(s.header_title),
             )
             .child(
                 div()
-                    .text_color(col(MUTED))
+                    .text_color(col(tone_muted()))
                     .when(rtl, |this| this.w_full().text_right())
                     .child(s.header_subtitle),
             );
         if self.mock_mode {
             header = header.child(
                 div()
-                    .text_color(col(AMBER_DARK))
+                    .text_color(col(tone_amber_dark()))
                     .when(rtl, |this| this.w_full().text_right())
                     .child(s.mock_banner),
             );
@@ -1181,7 +1294,7 @@ impl TranscribeView {
                             )
                             .child(
                                 div()
-                                    .text_color(col(MUTED))
+                                    .text_color(col(tone_muted()))
                                     .text_ellipsis()
                                     .when(rtl, |this| this.text_right())
                                     .child(path.display().to_string()),
@@ -1208,7 +1321,7 @@ impl TranscribeView {
                     .w_full()
                     .py(px(8.))
                     .child(div().text_size(px(18.)).child(s.drop_here))
-                    .child(div().text_color(col(MUTED)).child(s.or_word))
+                    .child(div().text_color(col(tone_muted())).child(s.or_word))
                     .child(choose)
             }
         };
@@ -1224,11 +1337,11 @@ impl TranscribeView {
                 }),
             );
         }
-        let card = card_div(CARD, BORDER, false)
+        let card = card_div(tone_card(), tone_border(), false)
             .child(top)
             .child(
                 div()
-                    .text_color(col(MUTED))
+                    .text_color(col(tone_muted()))
                     .when(rtl, |this| this.w_full().text_right())
                     .child(s.type_path_label),
             )
@@ -1294,7 +1407,7 @@ impl TranscribeView {
         // The UI-language and Model pickers live in the titlebar
         // settings popover (Spec 16); Options keeps the ASR language
         // and transcript style dropdowns plus word timestamps.
-        let mut card = card_div(CARD, BORDER, false)
+        let mut card = card_div(tone_card(), tone_border(), false)
             .child(self.dropdown_row(
                 cx,
                 DropdownKind::Language,
@@ -1335,18 +1448,26 @@ impl TranscribeView {
                     .size(px(18.))
                     .rounded(px(4.))
                     .border_1()
-                    .border_color(if wt_enabled { col(AMBER) } else { col(BORDER) })
-                    .bg(if self.word_timestamps {
-                        col(AMBER_TINT)
+                    .border_color(if wt_enabled {
+                        col(AMBER)
                     } else {
-                        col(CARD)
+                        col(tone_border())
+                    })
+                    .bg(if self.word_timestamps {
+                        col(tone_amber_tint())
+                    } else {
+                        col(tone_card())
                     })
                     .text_size(px(12.))
                     .child(if self.word_timestamps { "✓" } else { "" }),
             )
             .child(
                 div()
-                    .text_color(if wt_enabled { col(INK) } else { col(MUTED) })
+                    .text_color(if wt_enabled {
+                        col(tone_ink())
+                    } else {
+                        col(tone_muted())
+                    })
                     .child(s.word_timestamps_label),
             );
         if wt_enabled && !busy {
@@ -1405,15 +1526,19 @@ impl TranscribeView {
             .py(px(7.))
             .rounded(px(10.))
             .border_1()
-            .border_color(if open { col(AMBER) } else { col(BORDER) })
-            .bg(col(CARD))
-            .text_color(if busy { col(MUTED) } else { col(INK) })
+            .border_color(if open { col(AMBER) } else { col(tone_border()) })
+            .bg(col(tone_card()))
+            .text_color(if busy {
+                col(tone_muted())
+            } else {
+                col(tone_ink())
+            })
             .child(selected)
-            .child(div().text_color(col(MUTED)).child("▾"));
+            .child(div().text_color(col(tone_muted())).child("▾"));
         if !busy {
             toggle = toggle
                 .cursor_pointer()
-                .hover(|s| s.bg(col(CARD_HOVER)))
+                .hover(|s| s.bg(col(tone_card_hover())))
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(move |this, _ev, _window, cx| {
@@ -1480,9 +1605,9 @@ impl TranscribeView {
                         .flex_col()
                         .gap(px(2.))
                         .w_full()
-                        .bg(col(CARD))
+                        .bg(col(tone_card()))
                         .border_1()
-                        .border_color(col(BORDER))
+                        .border_color(col(tone_border()))
                         .rounded(px(10.))
                         .p(px(4.))
                         .shadow_md()
@@ -1524,9 +1649,9 @@ impl TranscribeView {
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .bg(col(CARD))
+                        .bg(col(tone_card()))
                         .border_1()
-                        .border_color(col(BORDER))
+                        .border_color(col(tone_border()))
                         .rounded(px(10.))
                         .p(px(4.))
                         .shadow_md()
@@ -1591,7 +1716,7 @@ impl TranscribeView {
     fn queue_section(&self, cx: &mut Context<Self>) -> Div {
         let s = self.s();
         let rtl = self.is_rtl();
-        let mut card = card_div(CARD, BORDER, false);
+        let mut card = card_div(tone_card(), tone_border(), false);
         for (i, path) in self.queue.iter().enumerate() {
             let name = path
                 .file_name()
@@ -1616,7 +1741,11 @@ impl TranscribeView {
                     .items_center()
                     .gap(px(8.))
                     .w_full()
-                    .child(div().text_color(col(MUTED)).child(format!("{}.", i + 1)))
+                    .child(
+                        div()
+                            .text_color(col(tone_muted()))
+                            .child(format!("{}.", i + 1)),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -1641,7 +1770,7 @@ impl TranscribeView {
         let busy = self.is_busy();
         let s = self.s();
         let rtl = self.is_rtl();
-        let mut card = card_div(CARD, BORDER, false);
+        let mut card = card_div(tone_card(), tone_border(), false);
 
         if self.ready_pending() {
             card = card.child(
@@ -1658,7 +1787,7 @@ impl TranscribeView {
             let downloadable = repairable_by_download(e);
             card = card.child(
                 div()
-                    .text_color(col(ERROR_TEXT))
+                    .text_color(col(tone_error_text()))
                     .when(rtl, |this| this.text_right())
                     .child(s.render(
                         s.not_ready_yet,
@@ -1719,7 +1848,7 @@ impl TranscribeView {
         } else if self.ready_ok() {
             card = card.child(
                 div()
-                    .text_color(col(MUTED))
+                    .text_color(col(tone_muted()))
                     .when(rtl, |this| this.text_right())
                     .child(s.ready_to_transcribe),
             );
@@ -1728,14 +1857,14 @@ impl TranscribeView {
         if let Some(err) = &self.error {
             card = card.child(
                 div()
-                    .text_color(col(ERROR_TEXT))
+                    .text_color(col(tone_error_text()))
                     .when(rtl, |this| this.text_right())
                     .child(err.clone()),
             );
         } else if let Some(note) = &self.notice {
             card = card.child(
                 div()
-                    .text_color(col(OK_TEXT))
+                    .text_color(col(tone_ok_text()))
                     .when(rtl, |this| this.text_right())
                     .child(note.clone()),
             );
@@ -1803,7 +1932,7 @@ impl TranscribeView {
                     rtl,
                 ));
             if let Some(remaining) = remaining_label_local(s, elapsed, expected, rtl) {
-                row = row.child(div().text_color(col(MUTED)).child(remaining));
+                row = row.child(div().text_color(col(tone_muted())).child(remaining));
             }
             let mut cancel = button_div("cancel-job", s.cancel_job, true, false);
             cancel = cancel.on_mouse_up(
@@ -1821,7 +1950,7 @@ impl TranscribeView {
                         .h(px(12.))
                         .rounded(px(6.))
                         .when(rtl, |this| this.flex().flex_row_reverse())
-                        .bg(col(AMBER_TINT))
+                        .bg(col(tone_amber_tint()))
                         .child(
                             div()
                                 .h_full()
@@ -1891,7 +2020,7 @@ impl TranscribeView {
             .h(px(thumb_h))
             .w_full()
             .rounded(px(5.))
-            .bg(col(MUTED))
+            .bg(col(tone_muted()))
             .opacity(0.45)
             .cursor_pointer()
             .hover(|style| style.opacity(0.8))
@@ -1915,7 +2044,7 @@ impl TranscribeView {
                 .h(px(viewport_h))
                 .w(px(10.))
                 .rounded(px(5.))
-                .bg(col(BORDER))
+                .bg(col(tone_border()))
                 .opacity(0.5)
                 .child(thumb),
         )
@@ -1953,7 +2082,7 @@ impl TranscribeView {
             div()
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(col(MUTED))
+                .text_color(col(tone_muted()))
                 .when(rtl, |this| this.w_full().text_right())
                 .child(text)
         };
@@ -2028,14 +2157,36 @@ impl TranscribeView {
             );
         }
 
+        // Appearance rows (Spec 20): apply immediately + persist.
+        let mut theme_rows: Vec<Stateful<Div>> = Vec::new();
+        for (theme, id, label) in [
+            (Theme::Light, "settings-theme-light", s.theme_light),
+            (Theme::Dark, "settings-theme-dark", s.theme_dark),
+        ] {
+            let mut row = option_row(id, label, self.theme == theme, rtl);
+            if !busy {
+                row = row.on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, _ev, _window, cx| {
+                        this.theme = theme;
+                        set_dark_mode(theme == Theme::Dark);
+                        this.persist_settings();
+                        this.settings_open = false;
+                        cx.notify();
+                    }),
+                );
+            }
+            theme_rows.push(row);
+        }
+
         div()
             .flex()
             .flex_col()
             .gap(px(8.))
             .w(px(300.))
-            .bg(col(CARD))
+            .bg(col(tone_card()))
             .border_1()
-            .border_color(col(BORDER))
+            .border_color(col(tone_border()))
             .rounded(px(10.))
             .p(px(12.))
             .shadow_md()
@@ -2049,14 +2200,14 @@ impl TranscribeView {
             )
             .child(section_label(s.ui_language))
             .children(lang_rows)
-            .child(div().w_full().h(px(1.)).bg(col(BORDER)))
+            .child(div().w_full().h(px(1.)).bg(col(tone_border())))
             .child(section_label(s.model_label))
             .child(nano)
             .child(full)
             .child(
                 div()
                     .text_size(px(13.))
-                    .text_color(col(MUTED))
+                    .text_color(col(tone_muted()))
                     .when(rtl, |this| this.w_full().text_right())
                     .child(s.render(
                         s.model_cost_line,
@@ -2067,6 +2218,9 @@ impl TranscribeView {
                         rtl,
                     )),
             )
+            .child(div().w_full().h(px(1.)).bg(col(tone_border())))
+            .child(section_label(s.theme_label))
+            .children(theme_rows)
     }
 
     /// Settings gear button (Spec 16, relocated into the main pane by
@@ -2085,13 +2239,18 @@ impl TranscribeView {
             .w(px(34.))
             .h(px(34.))
             .rounded(px(8.))
-            .text_color(col(MUTED))
+            .text_color(col(tone_muted()))
             .when(busy, |this| this.opacity(0.55))
             .when(!busy, |this| {
                 this.cursor_pointer()
-                    .hover(|style| style.bg(col(CARD_HOVER)))
+                    .hover(|style| style.bg(col(tone_card_hover())))
             })
-            .child(svg().data(GEAR_SVG).size(px(18.)).text_color(col(MUTED)));
+            .child(
+                svg()
+                    .data(GEAR_SVG)
+                    .size(px(18.))
+                    .text_color(col(tone_muted())),
+            );
         if !busy {
             gear = gear.on_mouse_up(
                 MouseButton::Left,
@@ -2161,10 +2320,10 @@ impl TranscribeView {
             .w_full()
             .h(px(34.))
             .px(px(14.))
-            .bg(col(TITLEBAR))
+            .bg(col(tone_titlebar()))
             .shadow_sm()
             .border_b_1()
-            .border_color(col(BORDER))
+            .border_color(col(tone_border()))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|_this, ev: &MouseDownEvent, window, _cx| {
@@ -2179,7 +2338,7 @@ impl TranscribeView {
                 div()
                     .font_weight(FontWeight::MEDIUM)
                     .text_size(px(13.))
-                    .text_color(col(MUTED))
+                    .text_color(col(tone_muted()))
                     .when(rtl, |this| this.text_right())
                     .child(self.s().app_title),
             )
@@ -2197,7 +2356,7 @@ impl TranscribeView {
                 .h(px(28.))
                 .rounded(px(6.))
                 .cursor_pointer()
-                .hover(|style| style.bg(col(CARD_HOVER)))
+                .hover(|style| style.bg(col(tone_card_hover())))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|_this, _ev, _window, cx| cx.stop_propagation()),
@@ -2216,7 +2375,7 @@ impl TranscribeView {
                 .h(px(28.))
                 .rounded(px(6.))
                 .cursor_pointer()
-                .hover(|style| style.bg(col(CARD_HOVER)))
+                .hover(|style| style.bg(col(tone_card_hover())))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|_this, _ev, _window, cx| cx.stop_propagation()),
@@ -2235,7 +2394,11 @@ impl TranscribeView {
                 .h(px(28.))
                 .rounded(px(6.))
                 .cursor_pointer()
-                .hover(|style| style.bg(col(ERROR_TEXT)).text_color(col(CARD)))
+                .hover(|style| {
+                    style
+                        .bg(col(tone_error_text()))
+                        .text_color(col(tone_card()))
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|_this, _ev, _window, cx| cx.stop_propagation()),
@@ -2308,10 +2471,10 @@ impl TranscribeView {
             .w_full()
             .child(step_title(s.result_title, rtl))
             .child(
-                card_div(CARD, AMBER, true)
+                card_div(tone_card(), AMBER, true)
                     .child(
                         div()
-                            .text_color(col(MUTED))
+                            .text_color(col(tone_muted()))
                             .when(rtl, |this| this.w_full().text_right())
                             .child(source_text),
                     )
@@ -2379,7 +2542,7 @@ impl TranscribeView {
         if self.details_open {
             section = section.child(
                 div()
-                    .text_color(col(MUTED))
+                    .text_color(col(tone_muted()))
                     .when(rtl, |this| this.w_full().text_right())
                     .child(self.s().details_hint),
             );
@@ -2477,10 +2640,10 @@ impl Render for TranscribeView {
             .flex()
             .flex_col()
             .size_full()
-            .bg(col(CREAM))
+            .bg(col(tone_cream()))
             .font(base_font())
             .text_size(px(15.))
-            .text_color(col(INK))
+            .text_color(col(tone_ink()))
             // Drag-and-drop a media file anywhere onto the window.
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
                 // Spec 19: media drops enqueue (all of them); when
@@ -2788,7 +2951,7 @@ fn card_div(fill_c: [u8; 3], border_c: [u8; 3], strong: bool) -> Div {
 fn step_title(text: &str, rtl: bool) -> Div {
     div()
         .text_size(px(16.))
-        .text_color(col(INK))
+        .text_color(col(tone_ink()))
         .when(rtl, |this| this.text_right())
         .child(text.to_string())
 }
@@ -2811,14 +2974,16 @@ fn option_row(
         .py(px(7.))
         .rounded(px(8.))
         .cursor_pointer()
-        .hover(|s| s.bg(col(CARD_HOVER)))
+        .hover(|s| s.bg(col(tone_card_hover())))
         .child(if selected {
             format!("\u{2713} {label}")
         } else {
             format!("  {label}")
         });
     if selected {
-        row = row.bg(col(AMBER_TINT)).font_weight(FontWeight::MEDIUM);
+        row = row
+            .bg(col(tone_amber_tint()))
+            .font_weight(FontWeight::MEDIUM);
     }
     row
 }
@@ -2835,9 +3000,9 @@ fn button_div(
 ) -> Stateful<Div> {
     let (bg_c, fg_c, border_c, hover_c) = match (primary, enabled) {
         (true, true) => (AMBER, WHITE, AMBER, AMBER_DARK),
-        (true, false) => (CARD, MUTED, BORDER, CARD),
-        (false, true) => (CARD, INK, BORDER, CARD_HOVER),
-        (false, false) => (CARD, MUTED, BORDER, CARD),
+        (true, false) => (tone_card(), tone_muted(), tone_border(), tone_card()),
+        (false, true) => (tone_card(), tone_ink(), tone_border(), tone_card_hover()),
+        (false, false) => (tone_card(), tone_muted(), tone_border(), tone_card()),
     };
     let mut button = div()
         .id(id.into())
@@ -3059,6 +3224,29 @@ mod tests {
     fn status_text_passes_aa_on_cream() {
         assert!(contrast_ratio(ERROR_TEXT, CREAM) >= 4.5);
         assert!(contrast_ratio(OK_TEXT, CREAM) >= 4.5);
+    }
+
+    #[test]
+    fn dark_palette_passes_the_same_aa_gate() {
+        // Spec 20: every text pairing used on dark surfaces.
+        for (fg, bg, what) in [
+            (DARK_INK, DARK_CREAM, "dark ink on dark cream"),
+            (DARK_INK, DARK_CARD, "dark ink on dark card"),
+            (DARK_MUTED, DARK_CREAM, "dark muted on dark cream"),
+            (DARK_MUTED, DARK_CARD, "dark muted on dark card"),
+            (DARK_ERROR_TEXT, DARK_CARD, "dark error on dark card"),
+            (DARK_OK_TEXT, DARK_CARD, "dark ok on dark card"),
+            (
+                DARK_AMBER_DARK,
+                DARK_CREAM,
+                "dark amber-dark text on dark cream",
+            ),
+        ] {
+            let ratio = contrast_ratio(fg, bg);
+            assert!(ratio >= 4.5, "{what}: contrast {ratio:.2} < 4.5");
+        }
+        assert!(contrast_ratio(AMBER, DARK_CREAM) >= 3.0);
+        assert!(contrast_ratio(AMBER, DARK_CARD) >= 3.0);
     }
 
     #[test]

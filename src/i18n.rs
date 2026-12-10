@@ -121,6 +121,10 @@ pub struct Strings {
     pub queue_added: &'static str,
     /// `Queue {current} of {total}: {label}`
     pub queue_progress: &'static str,
+    /// Spec 20 appearance strings.
+    pub theme_label: &'static str,
+    pub theme_light: &'static str,
+    pub theme_dark: &'static str,
 }
 
 pub const EN: Strings = Strings {
@@ -204,6 +208,9 @@ pub const EN: Strings = Strings {
     remove_from_queue: "Remove from queue",
     queue_added: "Added to queue: {name}",
     queue_progress: "Queue {current} of {total}: {label}",
+    theme_label: "Appearance",
+    theme_light: "Light",
+    theme_dark: "Dark",
 };
 
 pub const AR: Strings = Strings {
@@ -286,6 +293,9 @@ pub const AR: Strings = Strings {
     remove_from_queue: "أزل من قائمة الانتظار",
     queue_added: "أُضيف إلى قائمة الانتظار: {name}",
     queue_progress: "العنصر {current} من {total} في قائمة الانتظار: {label}",
+    theme_label: "المظهر",
+    theme_light: "فاتح",
+    theme_dark: "داكن",
 };
 
 pub const TR: Strings = Strings {
@@ -369,6 +379,9 @@ pub const TR: Strings = Strings {
     remove_from_queue: "Kuyruktan kaldır",
     queue_added: "Kuyruğa eklendi: {name}",
     queue_progress: "Kuyrukta {current}/{total}: {label}",
+    theme_label: "Görünüm",
+    theme_light: "Açık",
+    theme_dark: "Koyu",
 };
 
 /// Interface language selected in the settings popover (Spec 16).
@@ -527,7 +540,7 @@ pub fn fill(template: &str, replacements: &[(&str, String)]) -> String {
 mod tests {
     use super::*;
 
-    fn every_field(s: &Strings) -> [(&'static str, &'static str); 78] {
+    fn every_field(s: &Strings) -> [(&'static str, &'static str); 81] {
         [
             ("app_title", s.app_title),
             ("path_placeholder", s.path_placeholder),
@@ -607,6 +620,9 @@ mod tests {
             ("remove_from_queue", s.remove_from_queue),
             ("queue_added", s.queue_added),
             ("queue_progress", s.queue_progress),
+            ("theme_label", s.theme_label),
+            ("theme_light", s.theme_light),
+            ("theme_dark", s.theme_dark),
         ]
     }
 

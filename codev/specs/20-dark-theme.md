@@ -34,14 +34,14 @@ dark palette held to the same WCAG AA contrast gate as light.
   text pairings must pass the existing 4.5 gate in tests.
 
 ## Acceptance criteria
-- [ ] AC1: Settings → Appearance → Dark switches the whole window
+- [x] AC1: Settings → Appearance → Dark switches the whole window
   (titlebar, cards, popovers, progress) to the dark palette
   immediately; Light switches back.
-- [ ] AC2: Choice persists across relaunch (Spec 18 file).
-- [ ] AC3: Dark palette passes the same contrast tests as light
+- [x] AC2: Choice persists across relaunch (Spec 18 file).
+- [x] AC3: Dark palette passes the same contrast tests as light
   (body/muted on bg+card, status text, white-on-amber unchanged).
-- [ ] AC4: Arabic RTL + dark: gear/popover mirrored, readable.
-- [ ] AC5: Default launch (no settings file) is pixel-identical
+- [x] AC4: Arabic RTL + dark: gear/popover mirrored, readable.
+- [x] AC5: Default launch (no settings file) is pixel-identical
   light theme (accessors return the original consts).
 
 ## Out of scope
